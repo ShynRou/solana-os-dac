@@ -6,6 +6,16 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## Unreleased
+
+- **Audio test apps** (`apps/audio-test-lua`, `apps/audio-test-c`, `apps/install.py`): the
+  same installable app in Lua and in C (permission `audio`): a held sine, a synth scale, the
+  five waveforms, a chord, a per-note filter sweep, noise drums and a bundled demo
+  song, with `audio.stats()` on screen.
+- **`audio_*` in `sdk/c/include/badge.h`** (docs/C_API.md "audio"): C wrappers over the Lua
+  `audio` module (synths, banks, notes, songs, clock, stats); the mock host and the
+  API probe cover them.
+
 ## 2.5.1 (2026-11-25)
 
 Fixes from the review of #29 (Greptile), and text beyond ASCII.

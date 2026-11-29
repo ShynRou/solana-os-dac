@@ -176,6 +176,33 @@ void on_start(void)
     T(ui_clear());
 
     T(led_set(0, 255, 0, 0)); T(led_hex(1, 0x9945FF)); T(led_fill(0, 0, 0)); T(led_off());
+
+    // audio
+    {
+        audio_adsr env = {5, 80, 0.6f, 150};
+        audio_filter flt = {0.7f, 0.3f, 0.4f};
+        audio_lfo lfo = {5, 0.2f, 0, 0, 0};
+        audio_synth_opts so_ = {.wave = "pulse", .pw = 0.25f, .adsr = &env, .filter = &flt, .lfo = &lfo, .volume = 1};
+        audio_sample smp[] = {{"smp/kick.wav", 36, 36, 36, NULL, 0, 0}, {"smp/pluck.wav", 60, 48, 84, &env, 1200, 4800}};
+        audio_stats_t ast;
+        audio_grid_t ag;
+        int32_t nh;
+        audio_song sg;
+        T(audio_available()); T(audio_init(32000, 2)); T(audio_reset());
+        int sy = audio_synth_new(&so_);
+        int bk = audio_bank_new(smp, 2);
+        T(audio_bank_add(bk, &smp[0])); T(audio_assign(0, sy));
+        nh = audio_note_on(0, 64, 100, 0);
+        T(audio_note_off(nh, 250)); T(audio_note_off_ch(0, 64, 0));
+        T(audio_cc(0, 74, 90, 0)); T(audio_bend(0, 0.5f)); T(audio_param(0, "cutoff", 0.5f, 0));
+        T(audio_note_param(nh, "resonance", 0.7f, 0)); T(audio_note_ramp(nh, "cutoff", 0.9f, 400));
+        T(audio_note_bend(nh, -1.5f)); T(audio_all_off(1)); T(audio_volume(0.8f));
+        sg = audio_song_load("music/theme.mid");
+        T(audio_song_play(sg, 1, 1.0f)); T(audio_song_pause(sg)); T(audio_song_stop(sg));
+        T(audio_stop(0)); T(audio_stop(-1)); T(audio_transport(120, 480, 4));
+        T(audio_grid(&ag)); T(audio_clock()); T(audio_heard()); T(audio_stats(&ast));
+    }
+
     int32_t id; T(id = timer_after(100, on_timer, NULL)); T(timer_cancel(id)); T(timer_cancel(timer_every(50, on_timer, NULL)));
 
     T(sys_millis()); T(sys_keys()); T(sys_time()); T(sys_battery()); T(sys_memory(&a, &b));
