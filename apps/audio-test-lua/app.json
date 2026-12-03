@@ -1,0 +1,11 @@
+{
+  "id": "audio-test-lua",
+  "name": "Audio test (Lua)",
+  "version": "1.0.0",
+  "author": "Solana OS",
+  "summary": "Tones, synth notes and a MIDI song through the audio DAC, with live engine stats.",
+  "icon": "audio",
+  "accent": "14F195",
+  "category": "demos",
+  "permissions": ["audio"]
+}

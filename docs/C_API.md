@@ -886,6 +886,59 @@ int led_fill(int r, int g, int b);
 int led_off(void);
 ```
 
+### `audio` (permission `audio`, Solana OS 2.2.0, [Lua](LUA_API.md#audio-permission-audio-solana-os-220))
+
+```c
+typedef badge_obj audio_song;
+typedef struct { float attack_ms, decay_ms, sustain, release_ms; } audio_adsr;
+typedef struct { float cutoff, res, env; } audio_filter;
+typedef struct { float rate, vibrato, tremolo, cutoff, delay_ms; } audio_lfo;
+typedef struct { const char *wave, *noise; float pw; int voices, legato;   // zero / NULL: the default
+                 const audio_adsr *adsr; const audio_filter *filter; const audio_lfo *lfo;
+                 float volume, pan, detune, portamento; } audio_synth_opts;
+typedef struct { const char *file; int root, key_lo, key_hi; const audio_adsr *adsr;
+                 int loop_start, loop_end; } audio_sample;
+typedef struct { float cpu, peak_cpu; int32_t underruns, dropped_events, voices_active, pool_used,
+                 pool_free, rate, channels, stale, ignored, latency; int running, dac_awake; } audio_stats_t;
+typedef struct { int32_t ppqn, beat, bar; float bpm; } audio_grid_t;
+
+int audio_available(void);                     // 1 when a DAC is fitted; without one every call is a no-op
+int audio_init(int rate, int channels);        // optional: 22050, 32000 (default), 48000; 1 or 2
+int audio_reset(void);
+int audio_synth_new(const audio_synth_opts *o);              // a handle, or BADGE_ERR
+int audio_bank_new(const audio_sample *s, int n);            // a handle, or BADGE_ERR (badge_error())
+int audio_bank_add(int bank, const audio_sample *s);
+int audio_assign(int channel, int synth_or_bank);            // channels 0..15
+int32_t audio_note_on(int channel, int note, int velocity, int delay_ms);   // a note handle, or BADGE_ERR
+int audio_note_off(int32_t handle, int delay_ms);
+int audio_note_off_ch(int channel, int note, int delay_ms);
+int audio_cc(int channel, int controller, int value, int delay_ms);
+int audio_bend(int channel, float amount);                   // -1..1
+int audio_param(int channel, const char *name, float value, int delay_ms);
+int audio_note_param(int32_t handle, const char *name, float value, int delay_ms);
+int audio_note_ramp(int32_t handle, const char *name, float value, int ms);
+int audio_note_bend(int32_t handle, float semitones);
+int audio_all_off(int kill);
+int audio_volume(float v);                                   // 0..1
+audio_song audio_song_load(const char *path);                // {0} and badge_error() when it won't load
+int audio_song_play(audio_song s, int loop, float tempo);    // tempo 1.0: the file's own
+int audio_song_pause(audio_song s);
+int audio_song_stop(audio_song s);
+int audio_stop(int channel);                                 // 0..15, or -1 for every channel and the song
+int audio_transport(float bpm, int ppqn, int beats);
+int audio_grid(audio_grid_t *g);
+int32_t audio_clock(void);                                   // the tick being rendered
+int32_t audio_heard(void);                                   // the tick at the jack
+int audio_stats(audio_stats_t *s);
+```
+
+These wrap the Lua module call for call (the Lua page has the behaviour, limits and
+parameter names). A song is an object, as in `ui`; synths, banks and notes are plain
+integers. The Lua calls that have no wrapper yet (`audio.chord`, `audio.insert`,
+`audio.update`, `audio.delete`, `audio.nrpn`, `audio.rpn`, `audio.map_cc`, ...) are reachable
+through the raw ABI (`sos_global("audio.chord")`). A complete app in C and the same in Lua:
+`apps/audio-test-c` and `apps/audio-test-lua`.
+
 ### `timer` ([Lua](LUA_API.md#timer))
 
 ```c

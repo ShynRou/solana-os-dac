@@ -1375,6 +1375,438 @@ static inline int led_off(void)
 }
 
 // ============================================================================
+// audio (permission "audio", Solana OS 2.2.0; docs/LUA_API.md "audio")
+// ============================================================================
+//
+// Synth and sampler voices on the headphone jack of a badge with the optional
+// TLV320DAC3100 DAC. These wrap the Lua `audio` module call for call. Without the
+// DAC audio_available() is 0 and every other call does nothing. Handles (synth,
+// bank, note) are small integers, errors are BADGE_ERR (< 0); a song is an object.
+// Channels are 0..15, notes and velocities 0..127, delays milliseconds from the call.
+
+typedef badge_obj audio_song; // audio_song_load()
+
+typedef struct {
+    float attack_ms, decay_ms, sustain, release_ms; // sustain 0..1
+} audio_adsr;
+
+typedef struct {
+    float cutoff, res, env; // 0..1 (env -1..1): the resonant low-pass
+} audio_filter;
+
+typedef struct {
+    float rate, vibrato, tremolo, cutoff, delay_ms; // Hz, semitones, 0..1, 0..1, ms
+} audio_lfo;
+
+// What a zero field, or a NULL pointer, leaves at the engine's default.
+typedef struct {
+    const char *wave;           // "sine" "pulse" "saw" "triangle" "noise" (default "sine")
+    const char *noise;          // with wave "noise": "white" "pink" "brown" "metallic" "digital"
+    float pw;                   // pulse width 0.05..0.95
+    int voices;                 // 0 no cap, 1 mono, 2..16 a cap
+    int legato;                 // with voices 1: keep the envelope running
+    const audio_adsr *adsr;
+    const audio_filter *filter;
+    const audio_lfo *lfo;
+    float volume;               // 0..2 (0: 1)
+    float pan;                  // -1..1
+    float detune;               // cents
+    float portamento;           // ms
+} audio_synth_opts;
+
+// One sample of a bank: a mono WAV (PCM 8/16 bit or IMA ADPCM) bundled with the app.
+typedef struct {
+    const char *file;           // "smp/kick.wav"
+    int root;                   // the note it sounds at
+    int key_lo, key_hi;         // the notes it answers (both 0: just root)
+    const audio_adsr *adsr;     // NULL: the engine's default
+    int loop_start, loop_end;   // sustain loop in frames (both 0: none)
+} audio_sample;
+
+typedef struct {
+    float cpu, peak_cpu; // % of the core the mixer uses
+    int32_t underruns, dropped_events, voices_active, pool_used, pool_free;
+    int32_t rate, channels, stale, ignored, latency;
+    int running, dac_awake;
+} audio_stats_t;
+
+typedef struct {
+    int32_t ppqn, beat, bar; // ticks: a bar is ppqn * beats
+    float bpm;
+} audio_grid_t;
+
+static inline int audio_available(void) // 1 when a DAC answered at boot
+{
+    badge__fn("audio.available");
+    return badge__call_bool(0);
+}
+
+// Optional, before making anything: 22050, 32000 (default) or 48000; 1 or 2 channels.
+static inline int audio_init(int rate, int channels)
+{
+    badge__fn("audio.init");
+    sos_new_table();
+    badge__seti("rate", rate);
+    badge__seti("channels", channels);
+    return badge__call_ok(1);
+}
+
+static inline int audio_reset(void) // forget everything made and stop; audio_init may then change the format
+{
+    badge__fn("audio.reset");
+    return badge__call_ok(0);
+}
+
+static inline void badge__push_audio_adsr(const char *k, const audio_adsr *a)
+{
+    if (a) {
+        sos_new_table();
+        sos_push_num(a->attack_ms);
+        sos_seti(-2, 1);
+        sos_push_num(a->decay_ms);
+        sos_seti(-2, 2);
+        sos_push_num(a->sustain);
+        sos_seti(-2, 3);
+        sos_push_num(a->release_ms);
+        sos_seti(-2, 4);
+        badge__set(k);
+    }
+}
+
+static inline void badge__setn(const char *k, float v) // a number field, left out when 0
+{
+    if (v != 0.0f) {
+        badge_set_num(k, v);
+    }
+}
+
+// A constructor that answers a number: that, or nil and a reason (BADGE_ERR, the reason kept).
+static inline int badge__call_handle(int32_t nargs)
+{
+    if (badge__call(nargs, 2)) {
+        return BADGE_ERR;
+    }
+    int h = BADGE_ERR;
+    if (sos_type(-2) == SOS_INT || sos_type(-2) == SOS_NUM) {
+        h = sos_to_int(-2);
+    } else if (sos_type(-1) == SOS_STR) {
+        sos_to_str(-1, badge__err, sizeof badge__err);
+    } else {
+        badge__seterr("failed");
+    }
+    sos_pop(2);
+    return h;
+}
+
+// A synth patch: its handle, or BADGE_ERR.
+static inline int audio_synth_new(const audio_synth_opts *o)
+{
+    badge__fn("audio.synth");
+    sos_new_table();
+    if (o) {
+        badge__sets("wave", o->wave);
+        badge__sets("noise", o->noise);
+        badge__setn("pw", o->pw);
+        if (o->voices) {
+            badge__seti("voices", o->voices);
+        }
+        if (o->legato) {
+            badge__setb("legato", 1);
+        }
+        badge__push_audio_adsr("adsr", o->adsr);
+        if (o->filter) {
+            sos_new_table();
+            badge_set_num("cutoff", o->filter->cutoff);
+            badge_set_num("res", o->filter->res);
+            badge_set_num("env", o->filter->env);
+            badge__set("filter");
+        }
+        if (o->lfo) {
+            sos_new_table();
+            badge_set_num("rate", o->lfo->rate);
+            badge_set_num("vibrato", o->lfo->vibrato);
+            badge_set_num("tremolo", o->lfo->tremolo);
+            badge_set_num("cutoff", o->lfo->cutoff);
+            badge_set_num("delay", o->lfo->delay_ms);
+            badge__set("lfo");
+        }
+        badge__setn("volume", o->volume);
+        badge__setn("pan", o->pan);
+        badge__setn("detune", o->detune);
+        badge__setn("portamento", o->portamento);
+    }
+    return badge__call_handle(1);
+}
+
+static inline void badge__push_audio_sample(const audio_sample *s)
+{
+    sos_new_table();
+    badge__sets("file", s->file);
+    badge__seti("root", s->root);
+    if (s->key_lo || s->key_hi) {
+        sos_new_table();
+        sos_push_int(s->key_lo);
+        sos_seti(-2, 1);
+        sos_push_int(s->key_hi);
+        sos_seti(-2, 2);
+        badge__set("keys");
+    }
+    badge__push_audio_adsr("adsr", s->adsr);
+    if (s->loop_start || s->loop_end) {
+        sos_new_table();
+        sos_push_int(s->loop_start);
+        sos_seti(-2, 1);
+        sos_push_int(s->loop_end);
+        sos_seti(-2, 2);
+        badge__set("loop");
+    }
+}
+
+// A bank of n samples (1 or more): its handle, or BADGE_ERR with the reason (badge_error()).
+static inline int audio_bank_new(const audio_sample *s, int n)
+{
+    badge__fn("audio.bank");
+    sos_new_table();
+    for (int i = 0; i < n; i++) {
+        badge__push_audio_sample(&s[i]);
+        sos_seti(-2, i + 1);
+    }
+    return badge__call_handle(1);
+}
+
+static inline int audio_bank_add(int bank, const audio_sample *s)
+{
+    badge__fn("audio.bank_add");
+    sos_push_int(bank);
+    badge__push_audio_sample(s);
+    return badge__call_ok(2);
+}
+
+static inline int audio_assign(int channel, int synth_or_bank) // a channel plays one; unassigned: silent
+{
+    badge__fn("audio.assign");
+    sos_push_int(channel);
+    sos_push_int(synth_or_bank);
+    return badge__call_ok(2);
+}
+
+// Starts a note: its handle (>= 0x40000000), or BADGE_ERR when the event queue is full.
+static inline int32_t audio_note_on(int channel, int note, int velocity, int delay_ms)
+{
+    badge__fn("audio.note_on");
+    sos_push_int(channel);
+    sos_push_int(note);
+    sos_push_int(velocity);
+    sos_push_int(delay_ms);
+    return badge__call_int(4, BADGE_ERR);
+}
+
+static inline int audio_note_off(int32_t handle, int delay_ms) // by the handle audio_note_on gave
+{
+    badge__fn("audio.note_off");
+    sos_push_int(handle);
+    sos_push_int(delay_ms);
+    return badge__call_ok(2);
+}
+
+static inline int audio_note_off_ch(int channel, int note, int delay_ms) // by channel and note
+{
+    badge__fn("audio.note_off");
+    sos_push_int(channel);
+    sos_push_int(note);
+    sos_push_int(delay_ms);
+    return badge__call_ok(3);
+}
+
+static inline int audio_cc(int channel, int controller, int value, int delay_ms) // 74 cutoff, 10 pan, 7 volume, ...
+{
+    badge__fn("audio.cc");
+    sos_push_int(channel);
+    sos_push_int(controller);
+    sos_push_int(value);
+    sos_push_int(delay_ms);
+    return badge__call_ok(4);
+}
+
+static inline int audio_bend(int channel, float amount) // -1..1 of the bend range (2 semitones)
+{
+    badge__fn("audio.bend");
+    sos_push_int(channel);
+    sos_push_num(amount);
+    return badge__call_ok(2);
+}
+
+// One parameter of the whole channel: "cutoff" "resonance" "volume" "pan" ... (docs/LUA_API.md).
+static inline int audio_param(int channel, const char *name, float value, int delay_ms)
+{
+    badge__fn("audio.param");
+    sos_push_int(channel);
+    sos_push_cstr(name);
+    sos_push_num(value);
+    sos_push_int(delay_ms);
+    return badge__call_ok(4);
+}
+
+static inline int audio_note_param(int32_t handle, const char *name, float value, int delay_ms) // one note
+{
+    badge__fn("audio.note_param");
+    sos_push_int(handle);
+    sos_push_cstr(name);
+    sos_push_num(value);
+    sos_push_int(delay_ms);
+    return badge__call_ok(4);
+}
+
+static inline int audio_note_ramp(int32_t handle, const char *name, float value, int ms) // a sweep the mixer computes
+{
+    badge__fn("audio.note_ramp");
+    sos_push_int(handle);
+    sos_push_cstr(name);
+    sos_push_num(value);
+    sos_push_int(ms);
+    return badge__call_ok(4);
+}
+
+static inline int audio_note_bend(int32_t handle, float semitones) // this note only
+{
+    badge__fn("audio.note_bend");
+    sos_push_int(handle);
+    sos_push_num(semitones);
+    return badge__call_ok(2);
+}
+
+static inline int audio_all_off(int kill) // release every voice (kill: a 2 ms fade instead of the release)
+{
+    badge__fn("audio.all_off");
+    sos_push_bool(kill);
+    return badge__call_ok(1);
+}
+
+static inline int audio_volume(float v) // the app's volume 0..1, under the Settings volume
+{
+    badge__fn("audio.volume");
+    sos_push_num(v);
+    return badge__call_ok(1);
+}
+
+// A bundled Standard MIDI File (format 0 or 1): its object, or {0} with the reason in badge_error().
+static inline audio_song audio_song_load(const char *path)
+{
+    badge__fn("audio.song");
+    sos_push_cstr(path);
+    return badge__call_obj(1);
+}
+
+// Plays from the start or where it paused. tempo 1.0 is the file's own; quant "now" starts at once.
+static inline int audio_song_play(audio_song s, int loop, float tempo)
+{
+    if (badge__method(s, "play")) {
+        return BADGE_ERR;
+    }
+    sos_new_table();
+    badge__setb("loop", loop);
+    badge_set_num("tempo", tempo > 0.0f ? tempo : 1.0f);
+    badge__sets("quant", "now");
+    return badge__call_ok(2);
+}
+
+static inline int audio_song_pause(audio_song s)
+{
+    if (badge__method(s, "pause")) {
+        return BADGE_ERR;
+    }
+    return badge__call_ok(1);
+}
+
+static inline int audio_song_stop(audio_song s) // and back to the start
+{
+    if (badge__method(s, "stop")) {
+        return BADGE_ERR;
+    }
+    return badge__call_ok(1);
+}
+
+// Stops one channel (0..15) at once: its notes release; -1 stops all of them, the song and delayed events.
+static inline int audio_stop(int channel)
+{
+    badge__fn("audio.stop");
+    sos_new_table();
+    if (channel < 0) {
+        badge__sets("channel", "all");
+    } else {
+        badge__seti("channel", channel);
+    }
+    return badge__call_ok(1);
+}
+
+// The tick clock (docs/LUA_API.md "Clock, grid and timelines").
+static inline int audio_transport(float bpm, int ppqn, int beats) // 0 leaves ppqn or beats as they are
+{
+    badge__fn("audio.transport");
+    sos_new_table();
+    badge_set_num("bpm", bpm);
+    if (ppqn) {
+        badge__seti("ppqn", ppqn);
+    }
+    if (beats) {
+        badge__seti("beats", beats);
+    }
+    return badge__call_ok(1);
+}
+
+static inline int audio_grid(audio_grid_t *g)
+{
+    badge__fn("audio.grid");
+    if (badge__call(0, 1)) {
+        return BADGE_ERR;
+    }
+    badge_val t = {sos_top()};
+    g->ppqn = badge_field_int(t, "ppqn", 0);
+    g->beat = badge_field_int(t, "beat", 0);
+    g->bar = badge_field_int(t, "bar", 0);
+    g->bpm = badge_field_num(t, "bpm", 0);
+    sos_pop(1);
+    return 0;
+}
+
+static inline int32_t audio_clock(void) // the tick being rendered now
+{
+    badge__fn("audio.clock");
+    return badge__call_int(0, 0);
+}
+
+static inline int32_t audio_heard(void) // the tick at the jack now: for lights and displays
+{
+    badge__fn("audio.heard");
+    return badge__call_int(0, 0);
+}
+
+static inline int audio_stats(audio_stats_t *s)
+{
+    badge__fn("audio.stats");
+    if (badge__call(0, 1)) {
+        return BADGE_ERR;
+    }
+    badge_val t = {sos_top()};
+    s->cpu = badge_field_num(t, "cpu", 0);
+    s->peak_cpu = badge_field_num(t, "peak_cpu", 0);
+    s->underruns = badge_field_int(t, "underruns", 0);
+    s->dropped_events = badge_field_int(t, "dropped_events", 0);
+    s->voices_active = badge_field_int(t, "voices_active", 0);
+    s->pool_used = badge_field_int(t, "pool_used", 0);
+    s->pool_free = badge_field_int(t, "pool_free", 0);
+    s->rate = badge_field_int(t, "rate", 0);
+    s->channels = badge_field_int(t, "channels", 0);
+    s->stale = badge_field_int(t, "stale", 0);
+    s->ignored = badge_field_int(t, "ignored", 0);
+    s->latency = badge_field_int(t, "latency", 0);
+    s->running = badge_field_bool(t, "running");
+    s->dac_awake = badge_field_bool(t, "dac_awake");
+    sos_pop(1);
+    return 0;
+}
+
+// ============================================================================
 // timer
 // ============================================================================
 

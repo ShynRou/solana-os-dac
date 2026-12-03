@@ -146,6 +146,7 @@ const uiObj = (kind: string) =>
   });
 const store = new Map<string, V>();
 let timerId = 0;
+let audioHandles = 0;
 
 const api: Record<string, V> = {
   'ui.W': i(320),
@@ -199,6 +200,38 @@ const api: Record<string, V> = {
   'led.hex': fn((a) => (want(a, 'i i', 'led.hex'), [])),
   'led.fill': fn((a) => (want(a, 'i i i', 'led.fill'), [])),
   'led.off': fn((a) => (want(a, '', 'led.off'), [])),
+  // audio: stand-ins that check argument types (the real engine needs a badge with a DAC)
+  'audio.available': fn(() => [b(true)]),
+  'audio.init': fn((a) => (want(a, 't', 'audio.init'), [b(true)])),
+  'audio.reset': fn(() => [b(true)]),
+  'audio.synth': fn((a) => (want(a, 't', 'audio.synth'), [i(++audioHandles)])),
+  'audio.bank': fn((a) => (want(a, 't', 'audio.bank'), [i(++audioHandles)])),
+  'audio.bank_add': fn((a) => (want(a, 'i t', 'audio.bank_add'), [b(true)])),
+  'audio.assign': fn((a) => (want(a, 'i i', 'audio.assign'), [b(true)])),
+  'audio.note_on': fn((a) => (want(a, 'i i i i? t?', 'audio.note_on'), [i(0x40000000 + ++audioHandles)])),
+  'audio.note_off': fn((a) => (want(a, 'i i? i?', 'audio.note_off'), [b(true)])),
+  'audio.cc': fn((a) => (want(a, 'i i i i?', 'audio.cc'), [b(true)])),
+  'audio.bend': fn((a) => (want(a, 'i n', 'audio.bend'), [b(true)])),
+  'audio.param': fn((a) => (want(a, 'i s n i?', 'audio.param'), [b(true)])),
+  'audio.note_param': fn((a) => (want(a, 'i s n i?', 'audio.note_param'), [b(true)])),
+  'audio.note_ramp': fn((a) => (want(a, 'i s n i', 'audio.note_ramp'), [b(true)])),
+  'audio.note_bend': fn((a) => (want(a, 'i n', 'audio.note_bend'), [b(true)])),
+  'audio.all_off': fn((a) => (want(a, 'b?', 'audio.all_off'), [b(true)])),
+  'audio.volume': fn((a) => (want(a, 'n', 'audio.volume'), [b(true)])),
+  'audio.stop': fn((a) => (want(a, 't', 'audio.stop'), [i(0)])),
+  'audio.transport': fn((a) => (want(a, 't', 'audio.transport'), [i(0)])),
+  'audio.grid': fn(() => [tbl({ ppqn: 480, beat: 480, bar: 1920, bpm: 120 })]),
+  'audio.clock': fn(() => [i(100)]),
+  'audio.heard': fn(() => [i(90)]),
+  'audio.song': fn((a) => {
+    want(a, 's', 'audio.song');
+    return [obj('song', {
+      play: (x) => (want(x, 'o t?', 'song:play'), [i(0)]),
+      pause: (x) => (want(x, 'o t?', 'song:pause'), [i(0)]),
+      stop: (x) => (want(x, 'o t?', 'song:stop'), [i(0)]),
+    })];
+  }),
+  'audio.stats': fn(() => [tbl({ cpu: 3.25, peak_cpu: 4.5, underruns: 0, dropped_events: 0, voices_active: 2, pool_used: 102400, pool_free: 946176, rate: 32000, channels: 2, stale: 0, ignored: 0, latency: 1536, running: true, dac_awake: true })]),
   'timer.after': fn((a) => (want(a, 'i f', 'timer.after'), later(a[1], [], 'timer.after'), [i(++timerId)])),
   'timer.every': fn((a) => (want(a, 'i f', 'timer.every'), later(a[1], [], 'timer.every'), later(a[1], [], 'timer.every'), [i(++timerId)])),
   'timer.cancel': fn((a) => (want(a, 'i', 'timer.cancel'), [])),
