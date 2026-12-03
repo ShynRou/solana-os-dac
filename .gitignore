@@ -5,3 +5,4 @@ sdkconfig.old
 shots/
 .DS_Store
 tools/cc/.toolchain/
+__pycache__/
