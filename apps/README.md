@@ -56,10 +56,20 @@ python3 apps/install.py apps/audio-test-c   --port <port> --run
 
 It copies `app.json`, the bundled `music/demo.mid` and the code with the console's
 `lua recv` (docs/LUA_API.md "Console"), then `lua run <id>`. For the C app it first
-builds `app.wasm` with `tools/cc/badge-cc` (run `sh tools/cc/fetch.sh` once: it
-downloads wasi-sdk and wamrc, about 220 MB). `<port>` is the badge's serial port
+builds `app.wasm` with `tools/cc/badge-cc`. The first time, the script runs
+`sh tools/cc/fetch.sh` itself (wasi-sdk and wamrc, about 220 MB, checked against pinned
+SHA-256s, into `tools/cc/.toolchain/`; needs `curl` and network access to github.com;
+`--no-fetch` makes it stop with a message instead). Running `badge-cc` directly
+without the toolchain says "no toolchain ... run fetch.sh first". `<port>` is the badge's serial port
 (`/dev/cu.usbserial-*` on macOS, `/dev/ttyUSB0` on Linux). A C build you copy
 yourself runs interpreted; the signed native code comes only from the store.
+
+If it can't reach the badge it says what it heard (or that the badge sent nothing).
+The console takes a command on Enter (carriage return), so the script ends its lines
+with `\r\n`; if you see "no `sol>` prompt", check that the port is the badge's USB
+serial port at 115200 baud, that nothing else has it open, and that you wait for the
+badge to finish booting (opening the port can reset it). "has no `recv`" means the
+firmware is older than 2.2.0.
 
 **2. The App Store.** Drop the folder on the site's `/apps/submit` page (language
 Lua, or C for `audio-test-c`), try it with *Run on badge*, or publish it unlisted
