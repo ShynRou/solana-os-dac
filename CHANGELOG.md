@@ -8,6 +8,9 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio start-up and wake pops** (`components/audio/port/dac_tlv320.c`): the DAC and headphone drivers
+  now power up muted at the floor volume, wait out the driver's power-on ramp, then soft-step up;
+  sleep ramps down and mutes the drivers before powering them off. Needs a hardware listen test.
 - **Audio test apps** (`apps/audio-test-lua`, `apps/audio-test-c`, `apps/install.py`): the
   same installable app in Lua and in C (permission `audio`): a held sine, a synth scale, the
   five waveforms, a chord, a per-note filter sweep, noise drums and a bundled demo
