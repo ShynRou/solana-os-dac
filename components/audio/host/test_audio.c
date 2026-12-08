@@ -126,25 +126,27 @@ TEST(test_sample_accurate)
 
 TEST(test_voice_alloc)
 {
-    // FR-9: 16 voices; the 17th note steals the oldest; a re-trigger reuses.
+    // FR-9: AUD_VOICES voices; the next note steals the oldest; a re-trigger reuses.
     h_init(32000, 2, 0);
     aud_assign(H.e, 0, synth(AUD_WAVE_SAW, 5, 100));
-    uint32_t h[17];
-    for (int i = 0; i < 16; i++) {
+    uint32_t h[AUD_VOICES + 1];
+    for (int i = 0; i < AUD_VOICES; i++) {
         h[i] = aud_note_on(H.e, 0, 40 + i, 100, 0, NULL, 0);
         h_render(64);
     }
     aud_stats_t st;
     aud_stats(H.e, &st);
-    CHECK(st.voices_active == 16, "%u voices", st.voices_active);
+    CHECK(st.voices_active == AUD_VOICES, "%u voices", st.voices_active);
     aud_note_on(H.e, 0, 45, 100, 0, NULL, 0);     // re-trigger: same voice
     h_render(256);
     aud_stats(H.e, &st);
-    CHECK(st.voices_active == 16 && !voice_of(h[5]), "re-trigger: %u voices", st.voices_active);
-    h[16] = aud_note_on(H.e, 0, 90, 100, 0, NULL, 0);
+    CHECK(st.voices_active == AUD_VOICES && !voice_of(h[5]), "re-trigger: %u voices", st.voices_active);
+    h[AUD_VOICES] = aud_note_on(H.e, 0, 90, 100, 0, NULL, 0);
     h_render(256);
     CHECK(voice_of(h[0]) == NULL, "oldest note was not stolen");
-    CHECK(voice_of(h[16]) != NULL, "new note did not start");
+    CHECK(voice_of(h[AUD_VOICES]) != NULL, "new note did not start");
+    aud_stats(H.e, &st);
+    CHECK(st.voices_stolen == 1, "voices_stolen %u", st.voices_stolen);
     CHECK(h_count(AUD_TRACE_START, 0, 90) == 1, "new note start traced %d", h_count(AUD_TRACE_START, 0, 90));
 }
 
@@ -469,7 +471,7 @@ TEST(test_a15_stale_handles)
     aud_stats(H.e, &st);
     CHECK(st.stale == 1, "stale %u after an ended note", st.stale);
     uint32_t first = 0;
-    for (int i = 0; i < 17; i++) {
+    for (int i = 0; i < AUD_VOICES + 1; i++) {
         uint32_t h = aud_note_on(H.e, 0, 30 + i, 100, 0, NULL, 0);
         first = i == 0 ? h : first;
         h_render(64);
@@ -936,7 +938,7 @@ TEST(test_a27_tempo_change)
 
 TEST(test_a28_timeline_flood)
 {
-    // A28: past 2048 items the edit is rejected whole; playback continues.
+    // A28: past AUD_TL_NODES items the edit is rejected whole; playback continues.
     h_init(32000, 2, 0);
     aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 30));
     aud_item_t it[256];
@@ -952,8 +954,9 @@ TEST(test_a28_timeline_flood)
     }
     aud_stats_t st;
     aud_stats(H.e, &st);
-    CHECK(ok == 8 && refused == 4, "%d accepted, %d refused", ok, refused);
-    CHECK(st.tl_free == 0 && st.tl_rejected == 4, "free %u, rejected %u", st.tl_free, st.tl_rejected);
+    int want_ok = AUD_TL_NODES / 256;
+    CHECK(ok == want_ok && refused == 12 - want_ok, "%d accepted, %d refused", ok, refused);
+    CHECK(st.tl_free == 0 && st.tl_rejected == (uint32_t)refused, "free %u, rejected %u", st.tl_free, st.tl_rejected);
     // An update too big for what's left is refused by the mixer, whole.
     aud_item_t big[256];
     for (int i = 0; i < 256; i++) {
@@ -963,7 +966,7 @@ TEST(test_a28_timeline_flood)
     aud_edit(H.e, AUD_ED_UPDATE, 15, 0, 1, big, 256, &o);
     h_render(512);
     aud_stats(H.e, &st);
-    CHECK(st.tl_rejected == 5 && st.tl_free == 0, "update: rejected %u, free %u", st.tl_rejected, st.tl_free);
+    CHECK(st.tl_rejected == (uint32_t)refused + 1 && st.tl_free == 0, "update: rejected %u, free %u", st.tl_rejected, st.tl_free);
     uint32_t h = aud_note_on(H.e, 0, 60, 100, 0, NULL, 0);
     h_render(512);
     CHECK(voice_of(h) != NULL, "playback stopped");
@@ -1073,12 +1076,13 @@ static void golden(bool update)
 {
     s_test = "golden";
     const char *scripts[] = { "scripts/waves.txt", "scripts/filter.txt", "scripts/params.txt", "scripts/sampler.txt",
-                              "scripts/noise.txt" };
+                              "scripts/noise.txt", "scripts/fm.txt", "scripts/tilt.txt", "scripts/crush.txt",
+                              "scripts/lfo.txt" };
     const int count = (int)(sizeof(scripts) / sizeof(scripts[0]));
     FILE *g = fopen("golden.txt", "r");
     char line[256];
-    uint64_t want[8] = {0};
-    for (int i = 0; g && fgets(line, sizeof(line), g) && i < 8; i++) {
+    uint64_t want[16] = {0};
+    for (int i = 0; g && fgets(line, sizeof(line), g) && i < 16; i++) {
         char name[200];
         unsigned long long v;
         if (sscanf(line, "%199s %llx", name, &v) == 2) {
@@ -1118,30 +1122,55 @@ static void golden(bool update)
 
 #include <time.h>
 
+// Cost per voice: the host's figure for AUD_VOICES notes held at once, for the plain voice (a saw,
+// no filter) and for the loaded voice (a saw with FM, the tilt filter, vibrato, tremolo and the crusher).
+// Host percentages are not the badge's; the ratio between the rows is what carries over, and the badge
+// reports its own figure in audio.stats().
+static double cost_run(uint32_t rate, int loaded)
+{
+    h_init(rate, 2, 0);
+    aud_patch_t p;
+    aud_patch_default(&p);
+    p.wave = AUD_WAVE_SAW;
+    p.p[AUD_P_SUSTAIN] = AUD_ONE;
+    if (loaded) {
+        p.filter = AUD_FILTER_TILT;
+        p.p[AUD_P_TILT] = -AUD_ONE / 2;
+        p.p[AUD_P_CUTOFF] = AUD_ONE / 2;
+        p.p[AUD_P_FM_DEPTH] = AUD_ONE / 3;
+        p.p[AUD_P_FM_RATIO] = 3 * AUD_ONE;
+        p.p[AUD_P_VIB_RATE] = 200 * AUD_ONE;
+        p.p[AUD_P_VIB_DEPTH] = AUD_ONE * 5 / 2;
+        p.p[AUD_P_TREM] = AUD_ONE / 2;
+        p.p[AUD_P_BITS] = 8;
+    } else {
+        p.filter = AUD_FILTER_LP;
+        p.p[AUD_P_VIB_DEPTH] = AUD_ONE / 4;
+    }
+    aud_assign(H.e, 0, aud_patch_new(H.e, &p));
+    for (int i = 0; i < AUD_VOICES; i++) {
+        aud_note_on(H.e, 0, 40 + i * 2, 100, 0, NULL, 0);
+    }
+    int16_t buf[512];
+    clock_t t0 = clock();
+    for (uint32_t i = 0; i < rate * 10 / 256; i++) {
+        aud_render(H.e, buf, 256);
+    }
+    return (double)(clock() - t0) / CLOCKS_PER_SEC / 10 * 100;
+}
+
 static void cpu_figure(void)
 {
     for (int r = 0; r < 2; r++) {
         uint32_t rate = r ? 48000 : 32000;
-        h_init(rate, 2, 0);
-        aud_patch_t p;
-        aud_patch_default(&p);
-        p.wave = AUD_WAVE_SAW;
-        p.filter = 1;
-        p.p[AUD_P_VIB_DEPTH] = AUD_ONE / 4;
-        p.p[AUD_P_SUSTAIN] = AUD_ONE;
-        aud_assign(H.e, 0, aud_patch_new(H.e, &p));
-        for (int i = 0; i < 16; i++) {
-            aud_note_on(H.e, 0, 40 + i * 2, 100, 0, NULL, 0);
-        }
-        int16_t buf[512];
-        clock_t t0 = clock();
-        for (uint32_t i = 0; i < rate * 10 / 256; i++) {
-            aud_render(H.e, buf, 256);
-        }
-        double s = (double)(clock() - t0) / CLOCKS_PER_SEC;
-        printf("cpu: 16 voices, stereo %u Hz, filter on: %.2f%% of one host core (the badge's figure comes "
-               "from audio.stats())\n", rate, s / 10 * 100);
+        double plain = cost_run(rate, 0), loaded = cost_run(rate, 1);
+        printf("cpu: %d voices, stereo %u Hz: low-pass + vibrato %.2f%%, FM + tilt + 200 Hz vibrato + tremolo + crusher "
+               "%.2f%% of one host core (x%.1f); the badge's figure comes from audio.stats()\n",
+               AUD_VOICES, rate, plain, loaded, loaded / plain);
     }
+    printf("ram: engine block %zu bytes (internal), cold block %zu bytes (PSRAM), timeline %d nodes x %zu bytes = %zu bytes, "
+           "voice %zu bytes\n", aud_engine_size(), aud_cold_size(), AUD_TL_NODES, sizeof(aud_item_t),
+           (size_t)AUD_TL_NODES * sizeof(aud_item_t), sizeof(aud_voice_t));
 }
 
 // ---------------------------------------------------------------------------
@@ -1286,6 +1315,8 @@ TEST(test_voice_mono_legato)
     }
 }
 
+#include "test_features.inc"
+
 int main(int argc, char **argv)
 {
     bool update = argc > 1 && !strcmp(argv[1], "--update-golden");
@@ -1321,6 +1352,23 @@ int main(int argc, char **argv)
     RUN(test_noise_types);
     RUN(test_voice_cap);
     RUN(test_voice_mono_legato);
+    RUN(test_ranges_and_items);
+    RUN(test_fm);
+    RUN(test_tilt_filter);
+    RUN(test_fast_lfo);
+    RUN(test_lfo_phase);
+    RUN(test_bit_crusher);
+    RUN(test_min_ramps_and_auto_length);
+    RUN(test_echo);
+    RUN(test_echo_voices_stolen_first_and_dropped);
+    RUN(test_voice_reserve_and_steal_order);
+    RUN(test_note_items_chord_arp_slide);
+    RUN(test_item_params_applied);
+    RUN(test_live_edit_latency);
+    RUN(test_mute_and_level);
+    RUN(test_transport_freeze_reset_tempo);
+    RUN(test_configure_atomic);
+    RUN(test_pulse_width_ignored_off_pulse);
     golden(update);
     cpu_figure();
     h_free();

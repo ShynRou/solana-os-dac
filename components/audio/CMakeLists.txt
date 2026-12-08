@@ -20,3 +20,9 @@ idf_component_register(
 
 # The mixer is the one hot loop: speed over size, whatever the project picks.
 set_source_files_properties(${SOLANA_AUDIO_CORE_SRCS} PROPERTIES COMPILE_OPTIONS "-O2")
+
+# The node pool is part of the engine block: every file that sees the engine's
+# layout must agree on its size.
+if(CONFIG_SOLANA_AUDIO AND CONFIG_SOLANA_AUDIO_TIMELINE_NODES)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC AUD_TL_NODES=${CONFIG_SOLANA_AUDIO_TIMELINE_NODES})
+endif()

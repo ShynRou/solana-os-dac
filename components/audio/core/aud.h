@@ -26,7 +26,7 @@
 #include <stdint.h>
 
 #define AUD_CHANNELS        16
-#define AUD_VOICES          16
+#define AUD_VOICES          24          // notes sounding at once, all channels (build option)
 #define AUD_CHUNK           64          // frames between parameter updates
 #define AUD_BLOCK_MAX       256         // most frames aud_render renders per call
 #define AUD_QUEUE           256         // immediate events in flight (FR-8)
@@ -38,7 +38,14 @@
 #define AUD_PROGRAMS        32          // program-change map entries
 #define AUD_MAPS            8           // audio.map_cc bindings per channel
 #define AUD_MAP_DEFS        64          // map_cc definitions per run
-#define AUD_TL_NODES        2048        // timeline items, all channels (FR-45)
+#ifndef AUD_TL_NODES
+#define AUD_TL_NODES        1024        // timeline items, all channels (build option; 48 bytes each, in the engine block)
+#endif
+#define AUD_DEFERS          32          // notes the engine has scheduled itself: echo repeats, arpeggio and slide steps
+#define AUD_ITEM_PARAMS     11          // note parameters one timeline item carries
+#define AUD_NOTES_PER_ITEM  4           // notes in one item (chord, arpeggio, slide)
+#define AUD_ECHO_MAX        3840        // longest echo delay, ticks
+#define AUD_GAIN_RAMP_MS    5           // channel mute and level changes move over this long
 #define AUD_STAGE_BLOCKS    4
 #define AUD_STAGE_ITEMS     256         // items per edit
 #define AUD_CMDS            32          // edits and transport commands in flight
@@ -71,7 +78,7 @@ typedef enum {
     AUD_P_DECAY,            // ms
     AUD_P_SUSTAIN,          // 0..1
     AUD_P_RELEASE,          // ms
-    AUD_P_VIB_RATE,         // LFO rate, Hz 0.1..20 (Q16)
+    AUD_P_VIB_RATE,         // LFO rate, Hz 0.1..500 (Q16), per sample
     AUD_P_VIB_DEPTH,        // semitones 0..12
     AUD_P_VIB_DELAY,        // ms before vibrato and tremolo reach full depth
     AUD_P_TREM,             // 0..1
@@ -79,6 +86,12 @@ typedef enum {
     AUD_P_DETUNE,           // cents -100..100 (Q16)
     AUD_P_FENV,             // filter envelope amount -1..1
     AUD_P_PORTA,            // portamento time, ms
+    AUD_P_FM_RATIO,         // FM modulator frequency over the note's: 1.05..10 (Q16)
+    AUD_P_FM_DEPTH,         // FM depth 0..1 (Q16); 0 skips the modulator
+    AUD_P_TILT,             // tilt filter -1 (low-pass) .. 0 (bypass) .. 1 (high-pass), Q16
+    AUD_P_LFO_PHASE,        // LFO phase at note start, degrees 0..360 (Q16)
+    AUD_P_BITS,             // bit crusher: 4, 8, 12 or 16 (16 = off); other values round up
+    AUD_P_ECHO,             // echo delay in ticks, 0 = no echo (timeline notes)
     AUD_P_COUNT
 } aud_param_t;
 
@@ -99,12 +112,14 @@ enum { AUD_WAVE_SINE, AUD_WAVE_PULSE, AUD_WAVE_SAW, AUD_WAVE_TRI, AUD_WAVE_NOISE
 //   digital   a 93-step LFSR (the NES's short mode) at the note: pitched, buzzy
 // pink and brown don't follow the note; the others do.
 enum { AUD_NOISE_WHITE, AUD_NOISE_PINK, AUD_NOISE_BROWN, AUD_NOISE_METALLIC, AUD_NOISE_DIGITAL, AUD_NOISE_COUNT };
+// aud_patch_t.filter: 0 off, 1 resonant low-pass, 2 tilt (LP to bypass to HP by the tilt parameter).
+enum { AUD_FILTER_OFF, AUD_FILTER_LP, AUD_FILTER_TILT };
 enum { AUD_LFO_PITCH = 1, AUD_LFO_AMP = 2, AUD_LFO_CUTOFF = 4 };
 
 // A synth patch: plain data (FR-14). Notes copy it when they start.
 typedef struct {
     uint8_t wave;           // AUD_WAVE_*
-    uint8_t filter;         // 1: the low-pass is on
+    uint8_t filter;         // AUD_FILTER_*
     uint8_t lfo_targets;    // AUD_LFO_* bits
     uint8_t noise;          // AUD_NOISE_*, for AUD_WAVE_NOISE
     uint8_t voices;         // notes a channel sounds at once with this patch: 0 = no limit,
@@ -112,7 +127,8 @@ typedef struct {
                             // (the channel's oldest note makes room)
     uint8_t legato;         // with voices = 1: a new note while one is held keeps its
                             // envelope and only changes pitch (glides with portamento)
-    uint8_t reserved[2];
+    uint8_t reserve;        // voices other channels may not steal from this channel (0: none)
+    uint8_t reserved;
     int32_t p[AUD_P_COUNT]; // base values
     int32_t key_track;      // filter key tracking 0..1 (Q16)
     int32_t lfo_cutoff;     // LFO to cutoff depth, 0..1 of the cutoff range (Q16)
@@ -148,6 +164,23 @@ enum {
 };
 #define AUD_ITEM_SONG       0x01        // flags: written by the sequencer
 
+// flags: AUD_ITEM_SONG, AUD_ITEM_ECHO (engine use) and the note list mode in
+// bits 2..3 (AUD_NOTES_*).
+//
+// A note item carries everything about the note, so a step is one node:
+//   a, notes[]  the notes: a first, then nnotes - 1 more (nnotes 0 or 1: one note)
+//   b, v        velocity and length in ticks
+//   pmask, pv   up to AUD_ITEM_PARAMS note-layer parameters (aud_item_set_param)
+//   step        ticks per step of an arpeggio or slide (0: the length / notes)
+// What the notes do depends on the mode: CHORD starts them together (on a mono
+// channel they arpeggiate instead), ARP plays them one after the other cycling
+// until the length is up, SLIDE holds one voice and glides it through them.
+// The engine expands chords, steps and the echo repeat itself: none of that
+// uses more timeline nodes.
+#define AUD_ITEM_ECHO       0x02
+#define AUD_ITEM_MODE_SHIFT 2
+enum { AUD_NOTES_CHORD, AUD_NOTES_ARP, AUD_NOTES_SLIDE };
+
 typedef struct {
     uint32_t tick;          // in an edit: offset from the edit's start
     uint16_t next;          // engine use
@@ -157,7 +190,19 @@ typedef struct {
     uint8_t ref;            // the note id a change addresses (0: the channel)
     uint8_t flags;
     int32_t v;
-} aud_item_t;               // 16 bytes
+    uint32_t pmask;         // note items: which parameters pv holds (bit = aud_param_t)
+    uint16_t step;
+    uint8_t notes[AUD_NOTES_PER_ITEM - 1];
+    uint8_t nnotes;
+    uint16_t pv[AUD_ITEM_PARAMS];   // each scaled over the parameter's range to 16 bits, in bit order
+} aud_item_t;               // 48 bytes
+
+_Static_assert(sizeof(aud_item_t) == 48, "a timeline item is 48 bytes");
+
+// Add or change a parameter on a note item; false if it holds AUD_ITEM_PARAMS
+// already. Values in the parameter's units (the unit of aud_param_clamp).
+bool aud_item_set_param(aud_item_t *it, int param, int32_t value);
+bool aud_item_get_param(const aud_item_t *it, int param, int32_t *value);
 
 // Edits on a channel's timeline (FR-46 to FR-52).
 enum { AUD_ED_INSERT, AUD_ED_UPDATE, AUD_ED_DELETE, AUD_ED_STOP };
@@ -187,6 +232,10 @@ typedef struct {
     uint32_t pool_used, pool_free;
     uint32_t rate, channels;
     uint32_t clipped;           // samples the limiter could not hold under full scale
+    uint32_t voices_stolen;     // notes that took a sounding voice because all were busy
+    uint32_t echo_dropped;      // echo repeats and arpeggio steps with no room to schedule
+    uint32_t timeline_size;     // timeline items in all
+    uint32_t running;           // the transport runs (0: frozen by aud_transport_run)
 } aud_stats_t;
 
 typedef struct aud_engine aud_engine_t;
@@ -262,6 +311,20 @@ bool aud_pressure_target(aud_engine_t *e, int ch, int param, int32_t amount_q16)
 bool aud_map_cc(aud_engine_t *e, int ch, int cc, int param, int32_t min, int32_t max);
 bool aud_mpe(aud_engine_t *e, int first, int last);         // first > last: off
 bool aud_midi(aud_engine_t *e, uint8_t status, uint8_t d1, uint8_t d2, uint32_t delay);
+// Channel mute: a flag apart from the volume. A muted channel's timeline keeps
+// running and its notes keep sounding silently; the gain moves over
+// AUD_GAIN_RAMP_MS so neither edge clicks.
+bool aud_mute(aud_engine_t *e, int ch, bool muted, uint32_t delay);
+// Channel level 0..1 (Q16) as a slider shows it: the gain is level squared,
+// smoothed over AUD_GAIN_RAMP_MS. Independent of CC 7, CC 11 and the patch volume.
+bool aud_level(aud_engine_t *e, int ch, int32_t level_q16, uint32_t delay);
+// Replace the instrument of several channels at once. For each entry i,
+// channel chans[i] gets patches[i] (as a fresh patch, later aud_assign calls
+// win); its sounding notes fade out over 2 ms, its controllers are reset and
+// its pending echo and arpeggio steps are dropped, all in one step at the
+// start of the next block, with the clock running on. All or nothing:
+// AUD_ERR_FULL when patch slots or the command queue are short.
+int aud_configure(aud_engine_t *e, const uint8_t *chans, const aud_patch_t *patches, int n);
 // All voices: release (kill = 2 ms fade), sustain and sostenuto cleared.
 bool aud_all_off(aud_engine_t *e, bool kill);
 
@@ -276,6 +339,13 @@ int64_t aud_transport(aud_engine_t *e, uint32_t bpm_q16, uint32_t ppqn, uint32_t
 // Clears every timeline, staged edit and song position and restarts the
 // clock at 0 (applied at the start of the next block).
 bool aud_transport_stop(aud_engine_t *e);
+// Freeze (run = false) or resume the transport. Frozen: the clock, the
+// timelines and the echo, arpeggio and slide steps stand still, every sounding
+// note is released, and edits made meanwhile apply at once. Resuming carries
+// on from the same tick; notes released by the freeze do not come back.
+// aud_transport_stop is the playhead reset and works in either state.
+bool aud_transport_run(aud_engine_t *e, bool run);
+bool aud_transport_running(const aud_engine_t *e);
 // The tick an edit with these options applies at (FR-49).
 uint32_t aud_apply_tick(const aud_engine_t *e, const aud_edit_opts_t *o);
 // Edits. ch 0..15 (AUD_ALL for stop). Returns the apply tick, or <0.

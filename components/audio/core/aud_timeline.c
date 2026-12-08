@@ -11,7 +11,7 @@
 #include <string.h>
 #include "aud_int.h"
 
-#define NODES   (e->cold->nodes)
+#define NODES   (e->nodes)
 
 // ---------------------------------------------------------------------------
 // Node pool (mixer)
@@ -111,9 +111,16 @@ void aud_tl_set_tempo(aud_engine_t *e, uint32_t bpm_q16)
     // samples per tick = rate * 60 / (bpm * ppqn), Q16
     uint64_t num = (uint64_t)e->rate * 60u << 32;
     uint64_t den = (uint64_t)bpm_q16 * e->ppqn;
+    uint32_t old = e->spt;
     e->spt = (uint32_t)(num / den);
     if (e->spt < AUD_ONE) {
         e->spt = AUD_ONE;                   // at least a sample per tick
+    }
+    // The position inside the current tick keeps its fraction, so a tempo
+    // change at any moment leaves the clock continuous: no tick repeats or
+    // is skipped, only the ticks after it come faster or slower.
+    if (old) {
+        e->tick_pos = (uint32_t)((uint64_t)e->tick_pos * e->spt / old);
     }
     if (e->tick_pos >= e->spt) {
         e->tick_pos = e->spt - 1;
@@ -152,6 +159,229 @@ static aud_voice_t *id_voice(aud_engine_t *e, aud_chan_t *c, uint8_t id)
 }
 
 // ---------------------------------------------------------------------------
+// Note items: chords, arpeggios, slides and the echo repeat
+
+uint32_t aud_ms_to_ticks(const aud_engine_t *e, uint32_t ms)
+{
+    uint64_t samples = aud_ms_samples(e->rate, ms);
+    return (uint32_t)(((samples << 16) + e->spt - 1) / e->spt);
+}
+
+// A parameter as a note of this item would see it: the item's own value,
+// else the channel's, else the instrument's (the layers of FR-24, without
+// the pressure and pedal adjustments).
+static int32_t item_eff(const aud_engine_t *e, const aud_chan_t *c, const aud_item_t *it, int p)
+{
+    int32_t val;
+    uint16_t m = aud_chan_instr(e, c);
+    if (aud_item_get_param(it, p, &val)) {
+    } else if (c->chan_set & (1u << p)) {
+        val = c->chan_abs[p];
+    } else if (m & H_PATCH) {
+        val = e->cold->patches[m & 0xFF].p[p];
+    } else {
+        aud_patch_t d;
+        aud_patch_default(&d);
+        val = d.p[p];
+    }
+    val = aud_param_mult_kind(p) ? (int32_t)(((int64_t)val * c->chan_rel[p]) >> 16) : val + c->chan_rel[p];
+    return aud_param_clamp(p, val);
+}
+
+static aud_defer_t *defer_alloc(aud_engine_t *e)
+{
+    for (int i = 0; i < AUD_DEFERS; i++) {
+        if (!e->defers[i].used) {
+            e->defers[i].used = 1;
+            return &e->defers[i];
+        }
+    }
+    atomic_fetch_add(&e->c_echo_drop, 1);
+    return NULL;
+}
+
+void aud_tl_defer_clear(aud_engine_t *e, int ch)
+{
+    for (int i = 0; i < AUD_DEFERS; i++) {
+        if (ch == AUD_ALL || e->defers[i].ch == ch) {
+            e->defers[i].used = 0;
+        }
+    }
+}
+
+// An edit that removes or replaces the items in [from, to) also ends their
+// arpeggios and slides (an echo is a note of its own once scheduled).
+static void defer_drop_range(aud_engine_t *e, int ch, uint32_t from, uint32_t to)
+{
+    for (int i = 0; i < AUD_DEFERS; i++) {
+        aud_defer_t *d = &e->defers[i];
+        if (d->used && d->ch == ch && d->kind != DF_ECHO && (int32_t)(d->it.tick - from) >= 0 &&
+                (int32_t)(d->it.tick - to) < 0) {
+            d->used = 0;
+        }
+    }
+}
+
+static uint8_t item_note(const aud_item_t *it, int k)
+{
+    return k == 0 ? it->a : it->notes[k - 1];
+}
+
+static int item_notes(const aud_item_t *it)
+{
+    return it->nnotes < 1 ? 1 : it->nnotes > AUD_NOTES_PER_ITEM ? AUD_NOTES_PER_ITEM : it->nnotes;
+}
+
+// Start one note of an item at `tick` for `len` ticks. extend: a decay that
+// ends in silence (sustain 0) is not cut short by the note's own end.
+static aud_voice_t *start_one(aud_engine_t *e, int ch, const aud_item_t *it, int note, uint32_t len,
+                              uint32_t tick, bool extend)
+{
+    aud_chan_t *c = &e->chans[ch];
+    uint32_t s = AUD_SERIAL_MIXER | (++e->mixer_serial & ~AUD_SERIAL_MIXER);
+    aud_voice_t *v;
+    if (!aud_note_start(e, ch, note, it->b ? it->b : 1, s, &v) || !v) {
+        return NULL;
+    }
+    v->from_tl = 1;
+    v->song = (it->flags & AUD_ITEM_SONG) != 0;
+    v->echo = (it->flags & AUD_ITEM_ECHO) != 0;
+    v->src_tick = it->tick;
+    for (int p = 0; p < AUD_P_COUNT; p++) {
+        int32_t val;
+        if (aud_item_get_param(it, p, &val)) {
+            aud_voice_param(e, v, p, val);
+        }
+    }
+    if (extend && item_eff(e, c, it, AUD_P_SUSTAIN) == 0) {
+        uint32_t atk = (uint32_t)item_eff(e, c, it, AUD_P_ATTACK), dec = (uint32_t)item_eff(e, c, it, AUD_P_DECAY);
+        // plus a few ms: the envelope notices its own end up to a segment late
+        uint32_t need = aud_ms_to_ticks(e, (atk < AUD_MIN_ATTACK_MS ? AUD_MIN_ATTACK_MS : atk) +
+                                           (dec < 1 ? 1 : dec) + 4);
+        if (len < need) {
+            len = need;
+        }
+    }
+    v->end_tick = tick + (len ? len : 1);
+    v->end_armed = 1;
+    if (it->id && !(it->flags & AUD_ITEM_ECHO)) {
+        id_remember(c, it->id, s);
+    }
+    return v;
+}
+
+static void play_note(aud_engine_t *e, int ch, const aud_item_t *it)
+{
+    aud_chan_t *c = &e->chans[ch];
+    int n = item_notes(it);
+    int mode = (it->flags >> AUD_ITEM_MODE_SHIFT) & 3;
+    if (n > 1 && mode == AUD_NOTES_CHORD && aud_chan_is_mono(e, c)) {
+        mode = AUD_NOTES_ARP;               // one voice: a chord can only be played in turn
+    }
+    uint32_t len = it->v > 0 ? (uint32_t)it->v : 1;
+    uint32_t step = it->step ? it->step : len / (uint32_t)n;
+    if (!step) {
+        step = 1;
+    }
+    if (n > 1 && mode == AUD_NOTES_ARP) {
+        start_one(e, ch, it, item_note(it, 0), step < len ? step : len, it->tick, false);
+        if (step < len) {
+            aud_defer_t *d = defer_alloc(e);
+            if (d) {
+                *d = (aud_defer_t){ .it = *it, .due = it->tick + step, .end = it->tick + len, .used = 1,
+                                    .kind = DF_ARP, .ch = (uint8_t)ch, .idx = 1 };
+            }
+        }
+    } else if (n > 1 && mode == AUD_NOTES_SLIDE) {
+        aud_voice_t *v = start_one(e, ch, it, item_note(it, 0), len, it->tick, true);
+        aud_defer_t *d = v && step < len ? defer_alloc(e) : NULL;
+        if (d) {
+            *d = (aud_defer_t){ .it = *it, .due = it->tick + step, .end = it->tick + len, .serial = v->serial,
+                                .used = 1, .kind = DF_SLIDE, .ch = (uint8_t)ch, .idx = 1 };
+        }
+    } else {
+        aud_voice_t *first = NULL;
+        for (int k = 0; k < n; k++) {
+            aud_voice_t *v = start_one(e, ch, it, item_note(it, k), len, it->tick, true);
+            if (v && !first) {
+                first = v;
+            }
+        }
+        if (first && it->id && !(it->flags & AUD_ITEM_ECHO)) {
+            id_remember(c, it->id, first->serial);
+        }
+    }
+    // The echo: one repeat at the same velocity and the same parameters.
+    if (!(it->flags & AUD_ITEM_ECHO)) {
+        int32_t echo = item_eff(e, c, it, AUD_P_ECHO);
+        aud_defer_t *d = echo > 0 ? defer_alloc(e) : NULL;
+        if (d) {
+            *d = (aud_defer_t){ .it = *it, .due = it->tick + (uint32_t)echo, .used = 1, .kind = DF_ECHO,
+                                .ch = (uint8_t)ch };
+            d->it.flags |= AUD_ITEM_ECHO;
+            d->it.id = 0;
+        }
+    }
+}
+
+static void defers_run(aud_engine_t *e, uint32_t tick)
+{
+    for (int i = 0; i < AUD_DEFERS; i++) {
+        aud_defer_t *d = &e->defers[i];
+        if (!d->used || (int32_t)(d->due - tick) > 0) {
+            continue;
+        }
+        aud_defer_t df = *d;
+        const aud_item_t *it = &df.it;
+        int n = item_notes(it);
+        uint32_t step = it->step ? it->step : (it->v > 0 ? (uint32_t)it->v : 1) / (uint32_t)n;
+        if (!step) {
+            step = 1;
+        }
+        if (df.kind == DF_ECHO) {
+            d->used = 0;
+            aud_item_t rep = *it;
+            rep.tick = df.due;
+            play_note(e, df.ch, &rep);
+            continue;
+        }
+        uint32_t next = df.due + step;
+        bool more = (int32_t)(next - df.end) < 0;
+        int note = item_note(it, df.idx % n);
+        if (df.kind == DF_ARP) {
+            uint32_t rem = df.end - df.due;
+            aud_item_t st = *it;
+            st.tick = df.due;               // the step is its own note; src_tick stays the item's
+            aud_voice_t *v = start_one(e, df.ch, &st, note, step < rem ? step : rem, df.due, false);
+            if (v) {
+                v->src_tick = it->tick;
+            }
+        } else {                            // slide: the same voice changes note and glides there
+            aud_voice_t *v = aud_voice_find(e, df.serial);
+            if (!v || v->pend) {
+                d->used = 0;
+                continue;
+            }
+            int32_t g = v->glide + ((int32_t)v->note - note) * 256;
+            v->note = (uint8_t)note;
+            v->glide = g;
+            uint32_t ns = (uint32_t)(((uint64_t)step * e->spt) >> 16);
+            int32_t ga = g < 0 ? -g : g;
+            v->glide_step = ns ? (int32_t)(((int64_t)ga << 8) / ns) : 0;
+            if (g && !v->glide_step) {
+                v->glide_step = 1;
+            }
+        }
+        if (more) {
+            d->due = next;
+            d->idx = (uint8_t)(df.idx + 1);
+        } else {
+            d->used = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Playing an item
 
 static void play(aud_engine_t *e, int ch, const aud_item_t *it)
@@ -159,21 +389,9 @@ static void play(aud_engine_t *e, int ch, const aud_item_t *it)
     aud_chan_t *c = &e->chans[ch];
     aud_voice_t *v;
     switch (it->kind) {
-    case AUD_IT_NOTE: {
-        uint32_t s = AUD_SERIAL_MIXER | (++e->mixer_serial & ~AUD_SERIAL_MIXER);
-        if (!aud_note_start(e, ch, it->a, it->b ? it->b : 1, s, &v) || !v) {
-            break;
-        }
-        v->from_tl = 1;
-        v->song = (it->flags & AUD_ITEM_SONG) != 0;
-        v->src_tick = it->tick;
-        v->end_tick = it->tick + (uint32_t)(it->v > 0 ? it->v : 1);
-        v->end_armed = 1;
-        if (it->id) {
-            id_remember(c, it->id, s);
-        }
+    case AUD_IT_NOTE:
+        play_note(e, ch, it);
         break;
-    }
     case AUD_IT_CC:
         aud_chan_cc(e, ch, it->a & 127, it->b & 127);
         break;
@@ -249,6 +467,7 @@ static void free_block(aud_engine_t *e, const aud_cmd_t *c)
 static void stop_channel(aud_engine_t *e, int ch, bool kill, bool reset)
 {
     aud_tl_clear_channel(e, ch, false);
+    aud_tl_defer_clear(e, ch);
     if (e->seq.playing) {
         e->chans[ch].song_muted = 1;
     }
@@ -292,12 +511,13 @@ static void run_edit(aud_engine_t *e, const aud_cmd_t *c)
         uint32_t base = c->from;
         if (c->op == AUD_ED_UPDATE) {
             remove_range(e, ch, c->from, c->to, false);
+            defer_drop_range(e, ch, c->from, c->to);
             release_owned(e, ch, c->from, c->to, (c->flags & CMDF_TRIM) != 0);
         }
         for (int i = 0; i < c->n; i++) {
             aud_item_t it = items[i];
             it.tick = base + it.tick;
-            it.flags &= (uint8_t)~AUD_ITEM_SONG;
+            it.flags &= (uint8_t)~(AUD_ITEM_SONG | AUD_ITEM_ECHO);
             if ((int32_t)(it.tick - now) < 0) {
                 atomic_fetch_add(&e->c_late, 1);    // already past: skipped
                 continue;
@@ -308,6 +528,7 @@ static void run_edit(aud_engine_t *e, const aud_cmd_t *c)
     }
     case AUD_ED_DELETE:
         remove_range(e, ch, c->from, c->to, false);
+        defer_drop_range(e, ch, c->from, c->to);
         release_owned(e, ch, c->from, c->to, (c->flags & CMDF_TRIM) != 0);
         break;
     case AUD_ED_STOP:
@@ -333,6 +554,7 @@ static void transport_stop(aud_engine_t *e, const aud_cmd_t *c)
     e->ncmd = 0;
     e->ntempos = 0;
     aud_seq_halt(e, true);
+    aud_tl_defer_clear(e, AUD_ALL);
     for (int ch = 0; ch < AUD_CHANNELS; ch++) {
         stop_channel(e, ch, false, false);
         e->chans[ch].song_muted = 0;
@@ -346,6 +568,51 @@ static void transport_stop(aud_engine_t *e, const aud_cmd_t *c)
     e->clock = 0;
     e->tick_pos = 0;
     aud_tl_set_tempo(e, c->from ? c->from : e->bpm_q16);
+}
+
+// Freeze or resume. Freezing releases the notes the timelines started.
+static void transport_run(aud_engine_t *e, bool run)
+{
+    if (!run && e->running) {
+        for (int i = 0; i < AUD_VOICES; i++) {
+            aud_voice_t *v = &e->voices[i];
+            if (v->env == ENV_OFF || !v->from_tl) {
+                continue;
+            }
+            if (v->pend) {
+                v->pend = 0;
+                v->serial = 0;
+            } else {
+                aud_voice_release(e, v);
+            }
+        }
+    }
+    e->running = run;
+}
+
+static void configure(aud_engine_t *e, const aud_cmd_t *c)
+{
+    aud_cfg_t *g = &e->cold->cfg[c->block % AUD_CFGS];
+    for (int i = 0; i < g->n; i++) {
+        int ch = g->ch[i];
+        aud_chan_t *k = &e->chans[ch];
+        for (int j = 0; j < AUD_VOICES; j++) {
+            aud_voice_t *v = &e->voices[j];
+            if (v->ch != ch || v->env == ENV_OFF) {
+                continue;
+            }
+            if (v->pend) {
+                v->pend = 0;
+                v->serial = 0;
+            }
+            aud_voice_kill(e, v);           // 2 ms fade
+        }
+        aud_tl_defer_clear(e, ch);
+        aud_chan_reset(e, ch, false);
+        k->cfg_slot = g->slot[i];
+        k->last_note = 0xFF;
+    }
+    atomic_store_explicit(&e->cold->cfg_busy[c->block % AUD_CFGS], 0, memory_order_release);
 }
 
 static void run_cmd(aud_engine_t *e, const aud_cmd_t *c)
@@ -368,6 +635,14 @@ void aud_tl_take_cmds(aud_engine_t *e)
         head++;
         if (c.type == CMD_TRANSPORT_STOP) {
             transport_stop(e, &c);
+            continue;
+        }
+        if (c.type == CMD_TRANSPORT_RUN) {
+            transport_run(e, c.value != 0);
+            continue;
+        }
+        if (c.type == CMD_CONFIGURE) {
+            configure(e, &c);
             continue;
         }
         if ((int32_t)(c.apply - e->clock) < 0) {
@@ -396,13 +671,18 @@ void aud_tl_take_cmds(aud_engine_t *e)
 void aud_tl_process(aud_engine_t *e, uint32_t tick)
 {
     int k = 0;
-    while (k < e->ncmd && (int32_t)(e->cmdq[k].apply - tick) <= 0) {
+    // While the transport is frozen the clock can't reach an edit's tick:
+    // edits apply at once, in order.
+    while (k < e->ncmd && (!e->running || (int32_t)(e->cmdq[k].apply - tick) <= 0)) {
         run_cmd(e, &e->cmdq[k]);
         k++;
     }
     if (k) {
         memmove(e->cmdq, e->cmdq + k, (size_t)(e->ncmd - k) * sizeof(aud_cmd_t));
         e->ncmd -= k;
+    }
+    if (!e->running) {
+        return;
     }
     k = 0;
     while (k < e->ntempos && (int32_t)(e->tempos[k].tick - tick) <= 0) {
@@ -420,6 +700,10 @@ void aud_tl_process(aud_engine_t *e, uint32_t tick)
             aud_voice_off(e, v);
         }
     }
+    if (!e->running) {
+        return;
+    }
+    defers_run(e, tick);
     for (int ch = 0; ch < AUD_CHANNELS; ch++) {
         aud_chan_t *c = &e->chans[ch];
         while (c->head != AUD_NONE16 && (int32_t)(NODES[c->head].tick - tick) <= 0) {
@@ -451,6 +735,11 @@ uint32_t aud_tl_next(aud_engine_t *e)
     for (int ch = 0; ch < AUD_CHANNELS; ch++) {
         if (e->chans[ch].head != AUD_NONE16) {
             CONSIDER(NODES[e->chans[ch].head].tick);
+        }
+    }
+    for (int i = 0; i < AUD_DEFERS; i++) {
+        if (e->defers[i].used) {
+            CONSIDER(e->defers[i].due);
         }
     }
 #undef CONSIDER
@@ -607,7 +896,7 @@ void aud_seq_halt(aud_engine_t *e, bool rewind)
 // ---------------------------------------------------------------------------
 // Producer side
 
-static bool post_cmd(aud_engine_t *e, const aud_cmd_t *c)
+bool aud_post_cmd(aud_engine_t *e, const aud_cmd_t *c)
 {
     uint32_t tail = atomic_load_explicit(&e->cmds.tail, memory_order_relaxed);
     uint32_t head = atomic_load_explicit(&e->cmds.head, memory_order_acquire);
@@ -649,7 +938,7 @@ int64_t aud_transport(aud_engine_t *e, uint32_t bpm_q16, uint32_t ppqn, uint32_t
                         .value = (ppqn ? ppqn : cur_p) | (beats ? beats : cur_b) << 16 };
         // The ring drains at the next block: publish the new grid now so
         // the caller's next aud_grid() agrees.
-        if (!post_cmd(e, &c)) {
+        if (!aud_post_cmd(e, &c)) {
             return AUD_ERR_FULL;
         }
         atomic_store(&e->pub_ppqn, ppqn ? ppqn : cur_p);
@@ -660,13 +949,28 @@ int64_t aud_transport(aud_engine_t *e, uint32_t bpm_q16, uint32_t ppqn, uint32_t
     }
     aud_edit_opts_t o = { .quant = quant };
     aud_cmd_t c = { .type = CMD_TEMPO, .apply = aud_apply_tick(e, &o), .value = bpm_q16, .block = 0xFF };
-    return post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
+    return aud_post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
+}
+
+bool aud_transport_run(aud_engine_t *e, bool run)
+{
+    aud_cmd_t c = { .type = CMD_TRANSPORT_RUN, .value = run ? 1 : 0, .block = 0xFF };
+    if (!aud_post_cmd(e, &c)) {
+        return false;
+    }
+    atomic_store(&e->pub_running, run ? 1 : 0);
+    return true;
+}
+
+bool aud_transport_running(const aud_engine_t *e)
+{
+    return atomic_load(&((aud_engine_t *)e)->pub_running) != 0;
 }
 
 bool aud_transport_stop(aud_engine_t *e)
 {
     aud_cmd_t c = { .type = CMD_TRANSPORT_STOP, .block = 0xFF };
-    if (!post_cmd(e, &c)) {
+    if (!aud_post_cmd(e, &c)) {
         return false;
     }
     atomic_store(&e->pub_clock, 0);
@@ -728,7 +1032,9 @@ int64_t aud_edit(aud_engine_t *e, int op, int ch, uint32_t from, uint32_t to,
         }
         for (int i = 0; i < n; i++) {
             aud_item_t it = items[i];
-            if (it.kind >= AUD_IT_COUNT) {
+            if (it.kind >= AUD_IT_COUNT || (it.pmask >> AUD_P_COUNT) ||
+                    __builtin_popcount(it.pmask) > AUD_ITEM_PARAMS || it.nnotes > AUD_NOTES_PER_ITEM ||
+                    ((it.flags >> AUD_ITEM_MODE_SHIFT) & 3) > AUD_NOTES_SLIDE) {
                 return AUD_ERR_ARG;
             }
             it.next = AUD_NONE16;
@@ -738,7 +1044,7 @@ int64_t aud_edit(aud_engine_t *e, int op, int ch, uint32_t from, uint32_t to,
         atomic_store_explicit(&cold->stage_busy[b], 1, memory_order_release);
         c.block = (uint8_t)b;
     }
-    if (!post_cmd(e, &c)) {
+    if (!aud_post_cmd(e, &c)) {
         if (c.block != 0xFF) {
             atomic_store(&cold->stage_busy[c.block], 0);
         }
@@ -762,19 +1068,19 @@ int64_t aud_song_play(aud_engine_t *e, int song, const aud_song_opts_t *o)
         c.flags = (uint8_t)((o->loop ? CMDF_LOOP : 0) | (o->follow_tempo ? CMDF_FOLLOW : 0));
         c.value = o->tempo_scale_q16;
     }
-    return post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
+    return aud_post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
 }
 
 int64_t aud_song_pause(aud_engine_t *e, uint32_t quant)
 {
     aud_edit_opts_t eo = { .quant = quant };
     aud_cmd_t c = { .type = CMD_SONG_PAUSE, .apply = aud_apply_tick(e, &eo), .block = 0xFF };
-    return post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
+    return aud_post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
 }
 
 int64_t aud_song_stop(aud_engine_t *e, uint32_t quant)
 {
     aud_edit_opts_t eo = { .quant = quant };
     aud_cmd_t c = { .type = CMD_SONG_STOP, .apply = aud_apply_tick(e, &eo), .block = 0xFF };
-    return post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
+    return aud_post_cmd(e, &c) ? (int64_t)c.apply : AUD_ERR_FULL;
 }

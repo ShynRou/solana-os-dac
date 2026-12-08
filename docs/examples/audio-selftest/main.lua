@@ -1,5 +1,7 @@
 -- Audio self-test (permission "audio"): tones, every waveform and noise,
--- polyphony limits and chords, 16 voices, the
+-- polyphony limits and chords, 24 voices, FM, the tilt filter, the fast LFO,
+-- the bit crusher, echo, arpeggio and slide, mute and level, the transport
+-- freeze, a patch switch, the
 -- sample kit, a demo song, a click track on the tick clock and an event flood,
 -- with the engine's load, underruns, drops and pool use on screen. Pick a test
 -- with UP/DOWN and SELECT. The last row switches the output format.
@@ -18,7 +20,8 @@ local msg = ui.label(10, 58, "", {size = 12, w = 300, color = "dim"})
 
 local fi = 1
 local NOISES = {"white", "pink", "brown", "metallic", "digital"}
-local lead, bass, sine, waves, kit, song
+local lead, bass, sine, waves, kit, song, fm_lead, tilt_saw, crush_tri, trem_sine, echo_pluck
+local muted, frozen = false, false
 local tone, song_on, click_on = nil, false, false
 local next_bar
 local since_stats, since_print = 0, 0
@@ -51,6 +54,13 @@ local function setup()
   audio.assign(8, audio.synth{wave = "pulse", pw = 0.3, mono = true, legato = true, portamento = 60,
                               adsr = {10, 100, 0.7, 200}, volume = 0.5})
   audio.cc(8, 65, 127)                              -- portamento on
+  fm_lead = audio.synth{wave = "sine", adsr = {2, 250, 0, 150}, fm = {ratio = 3, depth = 0.4}, volume = 0.5}
+  tilt_saw = audio.synth{wave = "saw", adsr = {5, 0, 1, 100}, filter = {mode = "tilt", cutoff = 0.5, res = 0.3},
+                         volume = 0.4}
+  crush_tri = audio.synth{wave = "triangle", adsr = {2, 400, 0, 300}, volume = 0.5}
+  trem_sine = audio.synth{wave = "sine", adsr = {2, 0, 1, 100},
+                          lfo = {rate = 200, tremolo = 0.6, vibrato = 2.6}, volume = 0.4}
+  echo_pluck = audio.synth{wave = "square", adsr = {1, 120, 0, 100}, echo = 240, volume = 0.5}
   local err
   kit, err = audio.bank{
     {file = "smp/kick.wav", root = 36, keys = {35, 36}},
@@ -100,6 +110,7 @@ local tests = {
   end},
   {"Waveforms", "sine, pulse, saw, triangle, noise", function()
     for i = 1, 5 do
+      audio.assign(2 + i, waves[i])                   -- the feature tests borrow these channels
       audio.note_on(2 + i, 60, 100, (i - 1) * 600)
       audio.note_off(2 + i, 60, (i - 1) * 600 + 450)
     end
@@ -122,13 +133,83 @@ local tests = {
     audio.note_off(8, 60, 1800 + 7 * 180)
     say("strummed chord (top 3 ring), then a gliding mono line")
   end},
-  {"16 voices", "a 4 s chord: the CPU figure", function()
-    for i = 0, 15 do
+  {"24 voices", "a 4 s chord: the CPU figure", function()
+    for i = 0, 23 do
       local ch = i % 2 == 0 and 0 or 2
-      audio.note_on(ch, 48 + i * 2, 90)
-      audio.note_off(ch, 48 + i * 2, 4000)
+      audio.note_on(ch, 36 + i * 2, 90)
+      audio.note_off(ch, 36 + i * 2, 4000)
     end
-    say("16 voices for 4 s")
+    say(("24 voices for 4 s (%d stolen so far)"):format(audio.stats().voices_stolen))
+  end},
+  {"FM", "ratio 3, then 1.05 (beating), then a sweep to 0", function()
+    audio.assign(3, fm_lead)
+    audio.note_on(3, 60, 100, 0)
+    audio.note_on(3, 60, 100, 600, {fm_ratio = 1.05, fm_depth = 0.7})
+    audio.note_on(3, 48, 100, 1200, {fm_depth = 0.6})
+    say("FM: whole ratio, 1.05x, then depth 0.6")
+  end},
+  {"Tilt filter", "one saw: low-pass, bypass, high-pass", function()
+    audio.assign(4, tilt_saw)
+    local n = audio.note_on(4, 45, 100, 0, {tilt = -1})
+    audio.note_ramp(n, "tilt", 1, 2000)
+    audio.note_off(n, 2200)
+    say("tilt sweeps -1 to 1 over 2 s")
+  end},
+  {"Fast LFO", "200 Hz tremolo + vibrato at 0 then 180 degrees", function()
+    audio.assign(5, trem_sine)
+    local a = audio.note_on(5, 69, 100, 0, {lfo_phase = 0})
+    audio.note_off(a, 500)
+    local b = audio.note_on(5, 69, 100, 700, {lfo_phase = 180})
+    audio.note_off(b, 1200)
+    say("LFO 200 Hz, phase 0 then 180")
+  end},
+  {"Bit crusher", "16, 12, 8, 4 bits on a decaying triangle", function()
+    audio.assign(6, crush_tri)
+    for i, bits in ipairs({16, 12, 8, 4}) do
+      audio.note_on(6, 55, 100, (i - 1) * 700, {bits = bits})
+    end
+    say("bits 16, 12, 8, 4")
+  end},
+  {"Echo, arp, slide", "timeline items: an arpeggio, a slide, an echo", function()
+    audio.assign(7, echo_pluck)
+    audio.transport{bpm = 120, ppqn = 480, beats = 4}
+    local g = audio.grid()
+    local at = (audio.clock() // g.beat + 2) * g.beat
+    audio.insert(7, {
+      {0, "note", {60, 64, 67}, 100, 480, mode = "arp", step = 120, params = {echo = 240}},
+      {960, "note", {60, 72}, 100, 480, mode = "slide", step = 240},
+      {1920, "note", {60, 64, 67}, 100, 240, params = {echo = 480}},
+    }, {at = at})
+    say("arp with echo, slide, chord with echo")
+  end},
+  {"Mute click", "toggle: the timeline keeps running", function()
+    muted = not muted
+    audio.mute(9, muted)
+    say(muted and "channel 9 muted (the click still runs)" or "channel 9 unmuted")
+  end},
+  {"Level", "channel 9: 1.0, 0.7, 0.4 (the gain is the square)", function()
+    local lv = {1.0, 0.7, 0.4}
+    audio.level(9, lv[(audio.clock() // 480) % 3 + 1])
+    say("level set")
+  end},
+  {"Freeze transport", "toggle: clock, timelines and arps stop", function()
+    frozen = not frozen
+    audio.transport{run = not frozen}
+    say(frozen and ("frozen at tick %d"):format(audio.clock()) or "running again")
+  end},
+  {"Patch switch", "channels 3 to 5 swapped at once, notes fade", function()
+    for ch = 3, 5 do audio.note_on(ch, 55 + ch, 90) end
+    local pick = (audio.clock() // 480) % 2 == 0
+    audio.configure{channels = {
+      {channel = 3, wave = pick and "square" or "saw", adsr = {2, 0, 1, 80}, volume = 0.4},
+      {channel = 4, wave = pick and "saw" or "triangle", adsr = {2, 0, 1, 80}, volume = 0.4, bits = pick and 16 or 8},
+      {channel = 5, wave = "sine", adsr = {2, 0, 1, 80}, volume = 0.4, fm = {ratio = 2, depth = pick and 0 or 0.4}},
+    }}
+    for ch = 3, 5 do
+      audio.note_on(ch, 55 + ch, 90, 300)
+      audio.note_off(ch, 55 + ch, 1000)
+    end
+    say("old notes fade over 2 ms, new patches play")
   end},
   {"Sample kit", "kick, snare, hats, pluck", function()
     local pat = {36, 42, 38, 42, 36, 36, 38, 42}
@@ -164,7 +245,9 @@ local tests = {
   {"All off", "release everything", function()
     audio.all_off(false)
     audio.stop{channel = "all"}
-    tone, song_on, click_on = nil, false, false
+    tone, song_on, click_on, muted, frozen = nil, false, false, false, false
+    audio.transport{run = true}
+    audio.mute(9, false)
     say("all off")
   end},
   {"Format", "", function()

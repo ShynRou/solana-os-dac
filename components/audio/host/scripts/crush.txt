@@ -1,0 +1,15 @@
+# The bit crusher at 16, 12, 8 and 4 bits on a decaying triangle: tails fade cleanly.
+init 32000 2
+synth 1 wave=triangle attack=2 decay=400 sustain=0 release=300
+assign 0 1
+at 0
+on 0 55 100 bits=16
+at 500
+on 0 55 100 bits=12
+at 1000
+on 0 55 100 bits=8
+at 1500
+on 0 55 100 bits=4
+at 2000
+off 0 55
+at 2500

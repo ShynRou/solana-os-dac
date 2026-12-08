@@ -296,6 +296,10 @@ int h_script(const char *path)
             aud_note_ramp(e, last, pi, aud_param_from_q16(pi, q16(tok[2])), (uint32_t)atoi(tok[3]), 0);
         } else if (!strcmp(cmd, "alloff")) {
             aud_all_off(e, n > 1 && !strcmp(tok[1], "kill"));
+        } else if (!strcmp(cmd, "mute")) {
+            aud_mute(e, atoi(tok[1]), atoi(tok[2]) != 0, 0);
+        } else if (!strcmp(cmd, "level")) {
+            aud_level(e, atoi(tok[1]), q16(tok[2]), 0);
         } else if (!strcmp(cmd, "master")) {
             aud_set_master(e, (uint32_t)q16(tok[1]));
         } else {

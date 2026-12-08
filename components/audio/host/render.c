@@ -17,7 +17,8 @@
 //   off <ch> <note> | offh          note off (offh: the last note's handle)
 //   cc <ch> <cc> <value> | bend <ch> <-8192..8191> | param <ch> <name> <value>
 //   nparam <name> <value> | nramp <name> <value> <ms>     on the last note
-//   alloff [kill] | master <gain>
+//   mute <ch> <0|1> | level <ch> <0..1> | alloff [kill] | master <gain>
+// Parameters include fm_ratio, fm_depth, tilt (with filter=2), lfo_phase, bits and echo.
 
 #include "harness.h"
 

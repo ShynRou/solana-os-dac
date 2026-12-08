@@ -13,6 +13,8 @@ void aud_chan_reset(aud_engine_t *e, int ch, bool all)
     if (all) {
         memset(c, 0, sizeof(*c));
         c->head = AUD_NONE16;
+        c->cfg_slot = AUD_NONE16;
+        c->level = c->gain = c->gain_prev = AUD_ONE;
         for (int i = 0; i < AUD_MAPS; i++) {
             c->maps[i].def = 0xFF;
         }
@@ -98,10 +100,17 @@ static void data_entry(aud_engine_t *e, int ch)
     case 4: set_abs(c, AUD_P_VIB_RATE, aud_clampi(v14, 10, 2000) * AUD_ONE / 100); break;   // 1/100 Hz
     case 5: c->lfo_targets_override = (uint8_t)(v14 & 7); break;
     case 6: set_abs(c, AUD_P_SUSTAIN, aud_clampi(v14, 0, 100) * AUD_ONE / 100); break;
-    case 7: c->filter_override = v14 ? 1 : 0; break;
+    case 7: c->filter_override = v14 > AUD_FILTER_TILT ? AUD_FILTER_LP : (uint8_t)v14; break;
     case 8: c->loop_override = v14 ? 1 : 0; break;
     case 9: c->sample_fine = aud_clampi(v14 - 8192, -100, 100) * AUD_ONE; break;               // 8192 + cents
     case 10: c->noise_override = (uint8_t)aud_clampi(v14, 0, AUD_NOISE_COUNT - 1); break;
+    case 11: set_abs(c, AUD_P_FM_RATIO, aud_clampi(v14, 105, 1000) * AUD_ONE / 100); break;    // 1/100
+    case 12: set_abs(c, AUD_P_FM_DEPTH, aud_clampi(v14, 0, 100) * AUD_ONE / 100); break;
+    case 13: set_abs(c, AUD_P_TILT, aud_clampi(v14 - 8192, -100, 100) * AUD_ONE / 100); break; // 8192 + percent
+    case 14: set_abs(c, AUD_P_LFO_PHASE, aud_clampi(v14, 0, 360) * AUD_ONE); break;           // degrees
+    case 15: set_abs(c, AUD_P_BITS, v14); break;
+    case 16: set_abs(c, AUD_P_ECHO, v14); break;                                              // ticks
+    case 17: set_abs(c, AUD_P_VIB_RATE, aud_clampi(v14, 1, 5000) * AUD_ONE / 10); break;      // 1/10 Hz, up to 500 Hz
     }
 }
 
@@ -313,6 +322,7 @@ void aud_apply_event(aud_engine_t *e, const aud_ev_t *ev)
         break;
     case EV_ASSIGN:
         c->handle = (uint16_t)ev->value;
+        c->cfg_slot = AUD_NONE16;           // an explicit assignment replaces aud_configure's patch
         break;
     case EV_PTARGET:
         c->ptarget = ev->a;
@@ -343,6 +353,12 @@ void aud_apply_event(aud_engine_t *e, const aud_ev_t *ev)
             e->chans[ch].bend_range = (uint16_t)((in ? 48 : 2) * 256);
         }
         break;
+    case EV_MUTE:
+        c->muted = ev->a;
+        break;
+    case EV_LEVEL:
+        c->level = ev->value;
+        break;
     case EV_ALL_OFF:
         for (int ch = 0; ch < AUD_CHANNELS; ch++) {
             e->chans[ch].sustain = 0;
@@ -350,5 +366,38 @@ void aud_apply_event(aud_engine_t *e, const aud_ev_t *ev)
             voices_on_channel(e, ch, ev->a != 0, true);
         }
         break;
+    }
+}
+
+// The instrument in force on a channel: aud_configure's slot, else the handle.
+uint16_t aud_chan_instr(const aud_engine_t *e, const aud_chan_t *c)
+{
+    if (c->cfg_slot != AUD_NONE16) {
+        return (uint16_t)(H_PATCH | c->cfg_slot);
+    }
+    return c->handle ? atomic_load_explicit(&((aud_engine_t *)e)->handles[c->handle], memory_order_acquire) : 0;
+}
+
+bool aud_chan_is_mono(const aud_engine_t *e, const aud_chan_t *c)
+{
+    uint16_t m = aud_chan_instr(e, c);
+    return c->mono || c->legato || ((m & H_PATCH) && e->cold->patches[m & 0xFF].voices == 1);
+}
+
+// Mute and level move voices' gain over AUD_GAIN_RAMP_MS, linearly: the value
+// voices apply at the end of this segment (they ramp from the last one).
+void aud_chan_gain_advance(aud_engine_t *e, int n)
+{
+    int32_t step = (int32_t)((uint64_t)AUD_ONE * 1000 / ((uint64_t)AUD_GAIN_RAMP_MS * e->rate) + 1) * n;
+    for (int ch = 0; ch < AUD_CHANNELS; ch++) {
+        aud_chan_t *c = &e->chans[ch];
+        int32_t lv = aud_mul16(c->level, c->level);
+        int32_t target = c->muted ? 0 : lv;
+        c->gain_prev = c->gain;
+        if (c->gain < target) {
+            c->gain = c->gain + step > target ? target : c->gain + step;
+        } else if (c->gain > target) {
+            c->gain = c->gain - step < target ? target : c->gain - step;
+        }
     }
 }

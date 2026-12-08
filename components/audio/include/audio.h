@@ -58,8 +58,15 @@ typedef struct {
     float pw;                   // pulse width 0.05..0.95
     float attack, decay, sustain, release;   // ms, ms, 0..1, ms
     bool filter;
+    int filter_mode;            // with filter: AUD_FILTER_LP (the default, 0 also) or AUD_FILTER_TILT
     float cutoff, res, fenv, key_track;      // 0..1 (fenv -1..1)
-    float lfo_rate;             // Hz
+    float tilt;                 // tilt filter -1 low-pass .. 0 bypass .. 1 high-pass
+    float fm_ratio, fm_depth;   // FM modulator: 1.05..10 times the note, 0..1 (0: off)
+    float lfo_phase;            // degrees at note start
+    int bits;                   // bit crusher 4, 8, 12 or 16 (0 and 16: off)
+    int echo;                   // echo delay in ticks (timeline notes), 0 off
+    int reserve;                // voices other channels may not steal from this channel
+    float lfo_rate;             // Hz 0.1..500
     float vibrato;              // semitones
     float tremolo;              // 0..1
     float lfo_cutoff;           // 0..1
@@ -67,7 +74,7 @@ typedef struct {
     int lfo_targets;            // AUD_LFO_* (0: all three)
     float volume, pan, detune, portamento;  // 0..2, -1..1, cents, ms
     int noise;                  // AUD_NOISE_* (what wave = AUD_WAVE_NOISE plays)
-    int voices;                 // 0 no limit, 1 mono, 2..16 at most that many notes at once
+    int voices;                 // 0 no limit, 1 mono, 2..AUD_VOICES at most that many notes at once
     bool legato;                // with voices = 1: a new note keeps the envelope
 } audio_synth_t;
 
@@ -103,6 +110,12 @@ int audio_bend(int ch, float amount, uint32_t delay_ms);    // -1..1 of the bend
 int audio_pressure(int ch, float amount, uint32_t delay_ms);
 int audio_midi(uint8_t status, uint8_t d1, uint8_t d2, uint32_t delay_ms);
 int audio_all_off(bool kill);
+// Channel mute (a flag: the timeline keeps running) and level 0..1 (the gain is
+// its square); both ramp over a few ms.
+int audio_mute(int ch, bool muted, uint32_t delay_ms);
+int audio_level(int ch, float level, uint32_t delay_ms);
+// Replace the instruments of several channels in one step (aud_configure).
+int audio_configure(const uint8_t *chans, const audio_synth_t *synths, int n);
 
 // Parameters by AUD_P_* id (aud_param_find("cutoff")); values in API units:
 // 0..1 levels, ms for times, Hz for vibrato_rate, cents for detune.
@@ -130,7 +143,9 @@ int64_t audio_song_stop(uint32_t quant);
 // Clock, grid and quantised editing. Items as aud_item_t, values in engine
 // units (audio_param_value for AUD_IT_PARAM).
 int64_t audio_transport(float bpm, int ppqn, int beats, uint32_t quant);
-int audio_transport_stop(void);
+int audio_transport_stop(void);             // the playhead reset: clock to 0, timelines cleared
+int audio_transport_run(bool run);          // false freezes clock and timelines and releases their notes
+bool audio_transport_running(void);
 void audio_grid(aud_grid_t *g);
 uint32_t audio_clock(void);
 uint32_t audio_heard(void);
@@ -143,6 +158,8 @@ typedef struct {
     float cpu, peak_cpu;        // % of the core spent rendering
     uint32_t underruns, dropped_events, voices_active, pool_used, pool_free, rate, channels;
     uint32_t stale, ignored, ramps_dropped, tl_rejected, tl_late, tl_free, clipped;
+    uint32_t voices_stolen, echo_dropped, timeline_size;
+    bool transport_running;
     uint32_t latency_frames;
     bool running, dac_awake;
 } audio_stats_t;

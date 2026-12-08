@@ -1,0 +1,18 @@
+# Two-operator FM: a sine carrier with the modulator at 2x, then 1.05x (beating), then a saw carrier.
+init 32000 2
+synth 1 wave=sine attack=5 decay=300 sustain=0.6 release=200 fm_ratio=2 fm_depth=0.3
+synth 2 wave=saw attack=5 decay=300 sustain=0.6 release=200 filter=1 cutoff=0.7
+assign 0 1
+assign 1 2
+at 0
+on 0 60 100
+at 400
+off 0 60
+on 0 60 100 fm_ratio=1.05 fm_depth=0.6
+at 800
+off 0 60
+on 1 48 100 fm_ratio=3 fm_depth=0.5
+nramp fm_depth 0 600
+at 1500
+off 1 48
+at 1800
