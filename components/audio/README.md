@@ -4,7 +4,8 @@ Synth and sampler voices, a MIDI file sequencer and a tick clock with
 per-channel timelines, mixed on the badge and played through a TLV320DAC3100
 on the headphone jack. Apps reach it through the Lua `audio` module
 (permission `audio`, [docs/LUA_API.md](../../docs/LUA_API.md#audio-permission-audio-solana-os-220));
-this file is about the component itself. It implements the "BP26 badge audio
+this file is about the component itself; [docs/AUDIO.md](../../docs/AUDIO.md) is the full
+guide and reference to the interface. It implements the "BP26 badge audio
 engine" task spec.
 
 It is an optional module: without the DAC (or with `CONFIG_SOLANA_AUDIO` off)

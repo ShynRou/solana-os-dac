@@ -1064,7 +1064,10 @@ Synth and sampler voices on the headphone jack of a badge with the optional
 TLV320DAC3100 audio DAC (`components/audio/README.md` has the wiring). Apps
 send MIDI-style events; a mixer task on its own clock plays them, so a slow
 callback or a garbage collection never makes the sound stutter. 16 channels
-(0..15), 16 voices, 22.05, 32 or 48 kHz, mono or stereo.
+(0..15), 24 voices, 22.05, 32 or 48 kHz, mono or stereo.
+
+This section is the summary; [AUDIO.md](AUDIO.md) is the complete guide and reference
+(every function with its arguments, units and ranges, timing rules, budgets, troubleshooting).
 
 Without the DAC, `audio.available()` is false and every other call does
 nothing. Without the permission, every call raises
@@ -1077,7 +1080,7 @@ audio.init{rate = 32000, channels = 2}            -- optional (this is the defau
 
 local lead = audio.synth{wave = "pulse", pw = 0.25,           -- sine pulse saw triangle noise
   noise = "white",                                            -- with wave = "noise": white pink brown metallic digital
-  voices = 0, legato = false,                                 -- 0 no limit, 1 mono (mono = true), 2..16 a cap
+  voices = 0, legato = false,                                 -- 0 no limit, 1 mono (mono = true), 2..24 a cap
   adsr = {5, 80, 0.6, 150},                                   -- attack ms, decay ms, sustain 0..1, release ms
   filter = {cutoff = 0.7, res = 0.3, env = 0.4, key_track = 0},   -- resonant low-pass, 0..1 (env -1..1)
   lfo = {rate = 5, vibrato = 0.2, tremolo = 0, cutoff = 0, delay = 0},  -- Hz, semitones, 0..1, 0..1, ms
@@ -1143,8 +1146,8 @@ and velocity range (and `layer`, chosen with CC 70) match, and plays it at the
 pitch `note - root` semitones away. `loop = {start, end}` (frames) makes a
 sustain loop; a file's own `smpl` loop is used otherwise. Loading reads the
 file in the calling callback and costs 500 instructions plus 1 per 4 bytes,
-like `fs.read`, so load in the top-level chunk and keep each file under about
-700 KB (an ADPCM file is a quarter of the size). `components/audio/tools/audio_prep.sh`
+like `fs.read`, so load in the top-level chunk and keep each file under
+256 KB (an ADPCM file is a quarter of the size of PCM16). `components/audio/tools/audio_prep.sh`
 converts any audio file.
 
 **Live and per-note control.** Every parameter resolves in three layers: the
@@ -1182,8 +1185,8 @@ ms for times, Hz, semitones, cents; the last six are described below).
   is where the LFO starts at each note: 0 and 180 swing opposite ways. The LFO
   always restarts at its phase with the note, and `lfo = {phase =}` sets it
   for a synth.
-- **Bit crusher**: `bits = 4, 8, 12 or 16` (16 is passthrough; other values
-  round up to the next of those; there is no 24-bit mode, the output is 16 bit).
+- **Bit crusher**: `bits = 4, 8, 12 or 16` (16 is passthrough; 5..8 give 8-bit and
+  9..15 give 12-bit; there is no 24-bit mode, the output is 16 bit).
   It quantises the voice before its envelope, so a release tail is the same
   crushed wave fading out. A synth, channel (NRPN 15) or note parameter.
 - **Envelopes**: attack and release never ramp faster than 1 ms, so a
@@ -1198,7 +1201,7 @@ audio.note_ramp(n, "cutoff", 0.9, 400)     -- a sweep the mixer computes, over m
 audio.note_bend(n, -1.5)                   -- semitones, this note only
 audio.note_pressure(n, 0.6)                -- polyphonic aftertouch
 audio.param(0, "cutoff", 0.5)              -- the whole channel
-audio.cc(0, 74, 90)                        -- CC 70..78 and 94 are relative to the synth, 64 neutral
+audio.cc(0, 74, 90)                        -- CC 71..78 and 94 are relative to the synth, 64 neutral (70 picks a layer or wave)
 audio.nrpn(0, 1, 40)                       -- NRPN MSB 1, LSB 1: pulse width 40 % (absolute)
 audio.rpn(0, 0, 12)                        -- RPN 0: bend range in semitones
 audio.map_cc(0, 16, "vibrato_rate", 0.1, 12)

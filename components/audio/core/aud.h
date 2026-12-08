@@ -26,7 +26,7 @@
 #include <stdint.h>
 
 #define AUD_CHANNELS        16
-#define AUD_VOICES          24          // notes sounding at once, all channels (build option)
+#define AUD_VOICES          24          // notes sounding at once, all channels
 #define AUD_CHUNK           64          // frames between parameter updates
 #define AUD_BLOCK_MAX       256         // most frames aud_render renders per call
 #define AUD_QUEUE           256         // immediate events in flight (FR-8)
@@ -90,7 +90,7 @@ typedef enum {
     AUD_P_FM_DEPTH,         // FM depth 0..1 (Q16); 0 skips the modulator
     AUD_P_TILT,             // tilt filter -1 (low-pass) .. 0 (bypass) .. 1 (high-pass), Q16
     AUD_P_LFO_PHASE,        // LFO phase at note start, degrees 0..360 (Q16)
-    AUD_P_BITS,             // bit crusher: 4, 8, 12 or 16 (16 = off); other values round up
+    AUD_P_BITS,             // bit crusher: 4, 8, 12 or 16 (16 = off); 5..8 give 8-bit, 9..15 give 12-bit
     AUD_P_ECHO,             // echo delay in ticks, 0 = no echo (timeline notes)
     AUD_P_COUNT
 } aud_param_t;
@@ -123,7 +123,7 @@ typedef struct {
     uint8_t lfo_targets;    // AUD_LFO_* bits
     uint8_t noise;          // AUD_NOISE_*, for AUD_WAVE_NOISE
     uint8_t voices;         // notes a channel sounds at once with this patch: 0 = no limit,
-                            // 1 = mono (a new note takes over the voice), 2..16 = a cap
+                            // 1 = mono (a new note takes over the voice), 2..AUD_VOICES = a cap
                             // (the channel's oldest note makes room)
     uint8_t legato;         // with voices = 1: a new note while one is held keeps its
                             // envelope and only changes pitch (glides with portamento)

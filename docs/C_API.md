@@ -888,6 +888,10 @@ int led_off(void);
 
 ### `audio` (permission `audio`, Solana OS 2.2.0, [Lua](LUA_API.md#audio-permission-audio-solana-os-220))
 
+The wrappers cover the basic calls. [AUDIO.md](AUDIO.md#212-the-c-sdk-badgeh-and-the-raw-abi) lists
+what they leave out (chords, mute and level, `configure`, the timeline edits) and shows how to
+reach it through the raw ABI.
+
 ```c
 typedef badge_obj audio_song;
 typedef struct { float attack_ms, decay_ms, sustain, release_ms; } audio_adsr;
