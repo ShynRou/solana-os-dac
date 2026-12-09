@@ -227,7 +227,15 @@ static int start_locked(void)
     if (s_task) {
         return AUD_OK;
     }
+    // The engine block holds the timeline nodes and the voices: about 80 KB since the
+    // engine features landed (it was 23 KB). It is the hot state, so internal RAM first,
+    // but it needs one contiguous block, which a badge with an app running may not have:
+    // fall back to PSRAM (slower, still correct) rather than never starting the audio.
     s_eng = heap_caps_malloc(aud_engine_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!s_eng) {
+        ESP_LOGW(TAG, "no %u byte internal block for the engine; using PSRAM", (unsigned)aud_engine_size());
+        s_eng = heap_caps_malloc(aud_engine_size(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
     s_cold = alloc_ext(aud_cold_size());
     // The pool: the configured size, but never so much that PSRAM falls
     // under the OS's reserve (task spec "Memory risk", option 1).
