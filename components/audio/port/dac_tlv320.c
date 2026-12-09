@@ -8,7 +8,8 @@
 // 22.05 and 48 kHz are Adafruit's BCLK table; 32 kHz is derived the same way.
 // Every bus transfer goes through the IDF i2c_master driver, which holds
 // the bus lock, so the button task's expander reads and these writes never
-// collide. The DAC is written only at start, sleep and wake.
+// collide. The DAC is written only at start, sleep and wake. Pop control: see quiet(),
+// fade_in() and fade_out() below.
 
 #include "dac_tlv320.h"
 #include "freertos/FreeRTOS.h"
@@ -67,6 +68,13 @@ static const clk_t s_clk[] = {
 #define HP_ATTN         0x0C                    // about -6 dB analog (table 6-24); the volume itself is digital
 #define DAC_ON          0xD4                    // both DACs, left to left, right to right
 #define DAC_OFF         0x14
+#define VOL_MUTE_BOTH   0x0C                    // [3:2] mute L and R
+#define VOL_SOFT_STEP   0x01                    // [1:0] volume ramps one 0.5 dB step per two samples
+#define VOL_FLOOR       0x81                    // -63.5 dB, the quietest digital step
+#define HP_POP_SETUP    ((6 << 3) | (3 << 1))   // 153 ms driver power-on, 3.9 ms ramp steps (slowest)
+#define HP_SETTLE_MS    170                     // power-on ramp plus margin: stay muted this long
+
+#define TRY(x) do { esp_err_t _e = (x); if (_e != ESP_OK) { ESP_LOGE(TAG, "%s: %s", #x, esp_err_to_name(_e)); return _e; } } while (0)
 
 static esp_err_t wr(uint8_t reg, uint8_t val)
 {
@@ -82,6 +90,49 @@ static esp_err_t rd(uint8_t reg, uint8_t *val)
 static esp_err_t page(uint8_t p)
 {
     return wr(0x00, p);
+}
+
+// Pop control. Every analog output change (driver power, routing, DAC power)
+// happens while the DAC is digitally muted at the floor volume and the
+// headphone drivers are muted; only when the analog side has settled is the
+// signal brought up, and the DAC's own soft-stepping makes that a ~5 ms ramp
+// instead of a step.
+static esp_err_t quiet(void)
+{
+    esp_err_t e = page(0);
+    if (e == ESP_OK) e = wr(P0_LVOL, VOL_FLOOR);
+    if (e == ESP_OK) e = wr(P0_RVOL, VOL_FLOOR);
+    if (e == ESP_OK) e = wr(P0_VOL_CTRL, VOL_MUTE_BOTH | VOL_SOFT_STEP);
+    return e;
+}
+
+static esp_err_t fade_in(void)
+{
+    // Driver mute off first (the DAC is still muted, so nothing moves), then
+    // the DAC unmutes at the floor and soft-steps up to 0 dB.
+    TRY(page(1));
+    TRY(wr(P1_HPL_DRV, 0x04));
+    TRY(wr(P1_HPR_DRV, 0x04));
+    TRY(page(0));
+    TRY(wr(P0_VOL_CTRL, VOL_SOFT_STEP));
+    TRY(wr(P0_LVOL, 0));
+    TRY(wr(P0_RVOL, 0));
+    return ESP_OK;
+}
+
+static esp_err_t fade_out(void)
+{
+    // Ramp to the floor with the DAC still unmuted, give the soft-stepper
+    // time to finish, then mute.
+    TRY(page(0));
+    TRY(wr(P0_LVOL, VOL_FLOOR));
+    TRY(wr(P0_RVOL, VOL_FLOOR));
+    vTaskDelay(pdMS_TO_TICKS(15));
+    TRY(wr(P0_VOL_CTRL, VOL_MUTE_BOTH | VOL_SOFT_STEP));
+    TRY(page(1));
+    TRY(wr(P1_HPL_DRV, 0x00));              // driver mute before it powers down
+    TRY(wr(P1_HPR_DRV, 0x00));
+    return ESP_OK;
 }
 
 bool dac_probe(void)
@@ -108,7 +159,6 @@ bool dac_probe(void)
     return true;
 }
 
-#define TRY(x) do { esp_err_t _e = (x); if (_e != ESP_OK) { ESP_LOGE(TAG, "%s: %s", #x, esp_err_to_name(_e)); return _e; } } while (0)
 
 esp_err_t dac_start(uint32_t rate)
 {
@@ -143,21 +193,23 @@ esp_err_t dac_start(uint32_t rate)
     TRY(wr(P0_DOSR_MSB, (uint8_t)(c->dosr >> 8)));
     TRY(wr(P0_DOSR_LSB, (uint8_t)c->dosr));
     TRY(wr(P0_VOL_PIN, 0x00));
+    TRY(quiet());                           // muted at the floor before anything is powered
     // Analog side: DAC to the mixer amplifiers, headphones on, speaker off.
+    // The drivers power up muted (0 dB gain setting, mute bit clear) and the
+    // signal is faded in only after their slow power-on ramp is done.
     TRY(page(1));
-    TRY(wr(P1_HP_POP, (6 << 3) | (1 << 1)));    // 153 ms power-on, 0.98 ms steps
+    TRY(wr(P1_HP_POP, HP_POP_SETUP));
     TRY(wr(P1_ROUTING, 0x44));
     TRY(wr(P1_HPL_VOL, 0x80 | HP_ATTN));
     TRY(wr(P1_HPR_VOL, 0x80 | HP_ATTN));
-    TRY(wr(P1_HPL_DRV, 0x04));              // 0 dB, unmuted
-    TRY(wr(P1_HPR_DRV, 0x04));
+    TRY(wr(P1_HPL_DRV, 0x00));              // 0 dB, muted
+    TRY(wr(P1_HPR_DRV, 0x00));
     TRY(wr(P1_SPK_AMP, 0x06));              // class-D off (reset value)
     TRY(wr(P1_HP_DRIVERS, HP_ON));
     TRY(page(0));
     TRY(wr(P0_DATAPATH, DAC_ON));
-    TRY(wr(P0_LVOL, 0));
-    TRY(wr(P0_RVOL, 0));
-    TRY(wr(P0_VOL_CTRL, 0x00));
+    vTaskDelay(pdMS_TO_TICKS(HP_SETTLE_MS));
+    TRY(fade_in());
     // Read back what decides whether there is sound at all.
     uint8_t j = 0, nd = 0, path = 0;
     TRY(rd(P0_PLL_J, &j));
@@ -178,8 +230,7 @@ esp_err_t dac_sleep(bool asleep)
         return ESP_ERR_INVALID_STATE;
     }
     if (asleep) {
-        TRY(page(0));
-        TRY(wr(P0_VOL_CTRL, 0x0C));         // mute first: no click
+        TRY(fade_out());                    // ramp down and mute first: no click
         TRY(page(1));
         TRY(wr(P1_HP_DRIVERS, HP_OFF));
         TRY(page(0));
@@ -189,6 +240,7 @@ esp_err_t dac_sleep(bool asleep)
         TRY(wr(P0_PLL_PR, s_pr));
     } else {
         TRY(page(0));
+        TRY(quiet());
         TRY(wr(P0_PLL_PR, 0x80 | s_pr));
         vTaskDelay(pdMS_TO_TICKS(10));
         TRY(wr(P0_NDAC, 0x80 | s_ndac));
@@ -196,8 +248,8 @@ esp_err_t dac_sleep(bool asleep)
         TRY(wr(P0_DATAPATH, DAC_ON));
         TRY(page(1));
         TRY(wr(P1_HP_DRIVERS, HP_ON));
-        TRY(page(0));
-        TRY(wr(P0_VOL_CTRL, 0x00));
+        vTaskDelay(pdMS_TO_TICKS(HP_SETTLE_MS));
+        TRY(fade_in());
     }
     return ESP_OK;
 }
