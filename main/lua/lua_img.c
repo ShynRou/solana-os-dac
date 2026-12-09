@@ -1209,8 +1209,8 @@ int lh_ui_frame(lua_State *L)
         luaL_argcheck(L, scale >= 1 && scale <= SCALE_MAX, 4, "scale is 1 to 16");
     }
     int dw = p->w * scale, dh = p->h * scale;
-    if (x < 0 || y < 0 || x + dw > OS_ROOT_W || y + dh > OS_ROOT_H) {
-        luaL_error(L, "ui.frame: %d x %d at %d, %d isn't inside the app's %d x %d", dw, dh, x, y, OS_ROOT_W, OS_ROOT_H);
+    if (x < 0 || y < 0 || x + dw > OS_ROOT_W || y + dh > os_root_h()) {
+        luaL_error(L, "ui.frame: %d x %d at %d, %d isn't inside the app's %d x %d", dw, dh, x, y, OS_ROOT_W, os_root_h());
     }
     if (s->svc || !s->area || s->ui_off || s->modal || s->kb || os_confirm_open() || os_overlay() || s->failed) {
         lua_pushboolean(L, 0);

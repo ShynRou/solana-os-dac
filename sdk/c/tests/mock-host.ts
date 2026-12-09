@@ -101,6 +101,33 @@ const bug = (m: string): never => {
   throw new AppBug(m);
 };
 
+// An audio timeline's item list: each {tick, kind, ...} with the arguments its kind takes.
+function checkItems(list: V, name: string) {
+  const kinds: Record<string, string> = { note: 'ii', cc: 'ii', bend: 'n', pressure: 'n', program: 'i', param: 'sn' };
+  const n = tlen(list);
+  if (list.t !== 5 || n === 0) bug(`${name}: no items`);
+  for (let k = 1; k <= n; k++) {
+    const it = (list as Extract<V, { t: 5 }>).v.get(k)!;
+    if (it.t !== 5) bug(`${name}: item ${k} is not a table`);
+    const m = (it as Extract<V, { t: 5 }>).v;
+    const tick = m.get(1), kind = m.get(2);
+    if (!tick || tick.t !== 2) bug(`${name}: item ${k} has no integer tick`);
+    const kindName = kind && kind.t === 4 ? dec.decode(kind.v) : '';
+    if (!(kindName in kinds)) bug(`${name}: item ${k} has kind '${kindName}'`);
+    if (kindName === 'note') {
+      const notes = m.get(3);
+      if (!notes || (notes.t !== 2 && notes.t !== 5)) bug(`${name}: item ${k}: a note is a number or a list`);
+      for (const f of [4, 5]) if (!m.get(f) || m.get(f)!.t !== 2) bug(`${name}: item ${k}: velocity and length are integers`);
+    } else {
+      [...kinds[kindName]].forEach((c, j) => {
+        const v = m.get(3 + j);
+        const ok = v && (c === 'i' ? v.t === 2 : c === 'n' ? v.t === 2 || v.t === 3 : v.t === 4);
+        if (!ok) bug(`${name}: item ${k} (${kindName}) argument ${j + 1} has the wrong type`);
+      });
+    }
+  }
+}
+
 // --- the fake Lua API -------------------------------------------------------------
 // want(args, spec, name): i int, n number, s string, t table, f function, b bool,
 // o object, x string-or-table-or-object (an image source), c colour (string or

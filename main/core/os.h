@@ -31,6 +31,11 @@ typedef struct {
     // optional (2.5.0): a key whose press on_key got was let go, held_ms after it went down.
     // Never HOME; never a key a dialog or the OS took; a console "key" is a press and its release.
     void (*on_key_up)(os_key_t key, uint32_t held_ms);
+    // optional: the force-close combination (SELECT + CANCEL held 5 s) fired. Called from
+    // the timer task, not the OS task, while the app may be stuck: only set flags the app
+    // watches so it stops soon (never take the LVGL lock, never block). The OS then goes
+    // home and runs on_exit on the OS task as for any exit.
+    void (*on_abort)(void);
 } os_app_t;
 
 // apps/registry.c
@@ -62,6 +67,22 @@ bool os_toast_rows(int *y0, int *y1);
 // sense), now if it already does. One callback at a time; any task.
 void os_on_usb_power(void (*cb)(void));
 const os_app_t *os_current(void);
+
+// Fullscreen (2.6.0): the app uses the whole 320 x 240 display, the status bar hidden. An app
+// opts in once, when it is entered (the Lua host does for a manifest's "fullscreen": true),
+// and the OS puts the status bar and the 320 x 218 area back when it exits. OS task, LVGL
+// locked. os_root_y() / os_root_h() are the app area's top and height now; anything that
+// sizes itself to the app area uses them instead of OS_STATUS_H / OS_ROOT_H.
+void os_set_fullscreen(bool on);
+bool os_fullscreen(void);
+int os_root_y(void);
+int os_root_h(void);
+
+// Force-close combination (2.6.0): SELECT and CANCEL held together for OS_FC_HOLD_MS (5 s)
+// close the app on screen and go home, from the button task and a timer, not the OS task or
+// the app: an app that is hung, or whose on_key takes CANCEL, can't stop it. The app's
+// on_abort runs first so it stops; if the OS task itself doesn't answer within 3 s the badge
+// restarts. Not while os_hold() keeps an app (a firmware update writing flash).
 
 // OS-drawn confirm dialog over the current app: SELECT = yes, CANCEL = no.
 // The app (or a Lua script) never sees those keys, so it can't answer for

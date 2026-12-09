@@ -92,6 +92,8 @@ static inline const char *key_name(int32_t k)
 
 #define UI_W 320 // the app area below the status bar
 #define UI_H 218
+#define UI_FULL_W 320 // the app area of an app with "fullscreen": true in app.json: the whole display
+#define UI_FULL_H 240
 #define LED_COUNT 8 // 0..5 across the top, 6..7 on the right edge
 
 // ============================================================================
@@ -967,6 +969,23 @@ static inline ui_obj ui_qr(int x, int y, int size, const char *text)
 static inline int ui_qr_text(ui_obj q, const char *text)
 {
     return ui_label_text(q, text); // the same method name
+}
+
+// The app area's size now: UI_W x UI_H, or UI_FULL_W x UI_FULL_H when app.json says "fullscreen": true.
+static inline int ui_width(void)
+{
+    badge__fn("ui.W");
+    int v = sos_to_int(-1);
+    sos_pop(1);
+    return v;
+}
+
+static inline int ui_height(void)
+{
+    badge__fn("ui.H");
+    int v = sos_to_int(-1);
+    sos_pop(1);
+    return v;
 }
 
 static inline int ui_hint(const char *text) // pinned to the bottom (16 px)

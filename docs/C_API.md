@@ -553,7 +553,13 @@ with the same timing and rules:
   after `exit()`, which ends the app at once.
 
 The screen below the status bar is `UI_W` × `UI_H` (320 × 218) pixels, (0, 0) at the
-top-left. A runtime error (a trap: an out-of-bounds access, a division by zero,
+top-left. With `"fullscreen": true` in `app.json` (2.6.0) the app gets the whole display,
+`UI_FULL_W` × `UI_FULL_H` (320 × 240), the status bar hidden: lay out from `ui_height()`
+(and `ui_width()`), which answer 218 or 240 as the app's manifest says, and keep `UI_H`
+for what you mean by "the normal area". `ui_hint` and `ui_frame` follow the larger area;
+older badges ignore the key and run the app at 320 × 218, so never assume 240.
+Holding SELECT and CANCEL together for 5 seconds force-closes the app from the badge
+itself (`on_key` never sees it; [Lua](LUA_API.md#lifecycle) has the details). A runtime error (a trap: an out-of-bounds access, a division by zero,
 `unreachable`, `abort()`), `badge_fail()`, a mistake in using the ABI, running out of
 memory or out of time stops the app with the error screen ("When an app stops"); CANCEL
 returns to the launcher. An API call the badge refuses doesn't stop it: the wrapper

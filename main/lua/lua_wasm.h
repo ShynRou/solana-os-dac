@@ -75,6 +75,8 @@ extern lw_t *lw_cur;
 // Who holds the runtime (any task): anyone, a service. lw_boot claims it and
 // raises when it's taken; lw_close gives it back.
 bool lw_busy(void);
+// Force close (any task, no locks): the module's next import or time check stops it.
+void lw_abort(lw_t *w);
 bool lw_busy_svc(void);
 
 // LH_EV_CALL for a C app or service (lua_svc.c): the export `fn`, (void) ->

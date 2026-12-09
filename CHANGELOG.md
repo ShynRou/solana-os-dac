@@ -8,6 +8,16 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Fullscreen apps** (`main/core/os.c`, `main/lua/`, `docs/LUA_API.md`, `docs/C_API.md`): an app's
+  `app.json` can say `"fullscreen": true` to get the whole 320 x 240 display with the status bar
+  hidden. `ui.W` / `ui.H` (Lua) and `ui_width()` / `ui_height()` (C, new; `UI_FULL_W` / `UI_FULL_H`)
+  report the area, and `ui.hint`, `ui.frame`, `ui.qr`, dialogs and the keyboard use it. The OS puts the
+  status bar back when the app closes (`os_set_fullscreen`, `os_root_y`, `os_root_h` for built-in code).
+- **Force close** (`main/core/os_forceclose.c`, `os.c`): holding SELECT and CANCEL for 5 seconds closes
+  the app on screen and goes home, from the button task and a timer instead of the OS task and the app, so
+  a hung app or one that takes CANCEL can't stop it. Lua and C apps are told to stop at their next
+  instruction or import (`os_app_t.on_abort`); if the OS task itself doesn't answer within 3 s the badge
+  restarts. Not while a firmware update holds the app. Host test: `make -C main/core/tests/forceclose test`.
 - **Audio engine default PPQN is 960** (was 480; `components/audio`, `docs/LUA_API.md`, `sdk/c`): a beat is
   960 ticks, a 16th is 240 and a bar in 4/4 is 3840, so a 256th note is a whole 15 ticks. Tick values an app
   wrote for the old grid (item ticks, lengths, `echo`, `step`, bar math) now mean half the time; an app that
@@ -42,7 +52,9 @@ site changes that came with them live in the parent repository.
   (`audio_transport_set`, `audio_tempo`, `audio_transport_run`, `audio_transport_reset`), songs with a quant,
   chords, `audio_note_on_with`, aftertouch, raw MIDI, NRPN, RPN, CC maps and MPE; enums for waves, noises,
   parameters and controllers; the synth, filter, LFO and stats structs gained the new fields (appended, so
-  existing code compiles unchanged). No ABI change. New example `sdk/c/examples/groove`; `sdk/c/tests/audio`
+  existing code compiles unchanged). These replace the first string-based timeline and transport wrappers
+  (`audio_edit`, `audio_stop_at`, `audio_transport_rewind`, `audio_tempo(bpm, "bar")`, string parameter names
+  in `audio_map_cc` and `audio_pressure_target`), which were never released. No ABI change. New example `sdk/c/examples/groove`; `sdk/c/tests/audio`
   and `mock-host.ts --expect` check the tables each wrapper sends.
 
 ## 2.5.1 (2026-11-25)

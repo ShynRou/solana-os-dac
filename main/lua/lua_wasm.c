@@ -101,6 +101,12 @@ enum { SOS_NONE = -1, SOS_NIL, SOS_BOOL, SOS_INT, SOS_NUM, SOS_STR, SOS_TABLE, S
 
 lw_t *lw_cur;
 
+void lw_abort(lw_t *w)
+{
+    w->clk.ceiling = true;
+    w->clk.kill = true;
+}
+
 // The runtime's holder (2.3.0): WAMR's globals are one set for the badge and
 // its locks are empty (lua_wasm_port.c), so a C app and a C service never
 // run it at once (lua_svc.c pauses C services for a C app).
@@ -1106,7 +1112,7 @@ static void n_frame(wasm_exec_env_t env, uint64_t *a)
     }
     lh_t *s = w->s;
     if (s->svc || !s->area || x < 0 || y < 0 || dw <= 0 || dh <= 0 || (int64_t)x + dw > OS_ROOT_W ||
-        (int64_t)y + dh > OS_ROOT_H) {
+        (int64_t)y + dh > os_root_h()) {
         return;                             // -1: not inside the app area
     }
     if (s->modal || s->kb || os_confirm_open() || os_overlay() || s->failed) {

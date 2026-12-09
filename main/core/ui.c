@@ -389,7 +389,7 @@ ui_kb_t *ui_kb_create(lv_obj_t *parent, const char *title, size_t max_len)
 
     kb->box = lv_obj_create(parent);
     lv_obj_remove_style_all(kb->box);
-    lv_obj_set_size(kb->box, OS_ROOT_W, OS_ROOT_H);
+    lv_obj_set_size(kb->box, OS_ROOT_W, os_root_h());
     lv_obj_set_style_bg_opa(kb->box, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(kb->box, ui_col(COL_BG), 0);
     lv_obj_set_scrollable(kb->box, false);
@@ -406,7 +406,7 @@ ui_kb_t *ui_kb_create(lv_obj_t *parent, const char *title, size_t max_len)
 
     kb->btnm = lv_buttonmatrix_create(kb->box);
     lv_obj_set_pos(kb->btnm, 2, 50);
-    lv_obj_set_size(kb->btnm, OS_ROOT_W - 4, OS_ROOT_H - 50 - UI_HINT_H);
+    lv_obj_set_size(kb->btnm, OS_ROOT_W - 4, os_root_h() - 50 - UI_HINT_H);
     lv_obj_set_style_bg_opa(kb->btnm, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(kb->btnm, 0, 0);
     lv_obj_set_style_pad_all(kb->btnm, 2, 0);
