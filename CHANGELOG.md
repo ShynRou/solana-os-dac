@@ -8,6 +8,11 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio engine default PPQN is 960** (was 480; `components/audio`, `docs/LUA_API.md`, `sdk/c`): a beat is
+  960 ticks, a 16th is 240 and a bar in 4/4 is 3840, so a 256th note is a whole 15 ticks. Tick values an app
+  wrote for the old grid (item ticks, lengths, `echo`, `step`, bar math) now mean half the time; an app that
+  passes `ppqn` to `audio.transport` keeps that grid. The longest echo delay is 7680 ticks (still two bars),
+  and the tempo clock rounds its samples per tick instead of truncating.
 - **Audio engine features** (`components/audio`, `docs/LUA_API.md` "audio"): two-operator FM
   (`fm_ratio` 1.05 to 10, `fm_depth`), a tilt filter (`tilt` -1 to 1, low-pass to bypass to
   high-pass, an exact bypass at 0), a per-sample LFO to 500 Hz with a start phase

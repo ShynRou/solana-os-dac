@@ -44,7 +44,7 @@
 #define AUD_DEFERS          32          // notes the engine has scheduled itself: echo repeats, arpeggio and slide steps
 #define AUD_ITEM_PARAMS     11          // note parameters one timeline item carries
 #define AUD_NOTES_PER_ITEM  4           // notes in one item (chord, arpeggio, slide)
-#define AUD_ECHO_MAX        3840        // longest echo delay, ticks
+#define AUD_ECHO_MAX        7680        // longest echo delay, ticks
 #define AUD_GAIN_RAMP_MS    5           // channel mute and level changes move over this long
 #define AUD_STAGE_BLOCKS    4
 #define AUD_STAGE_ITEMS     256         // items per edit
@@ -332,6 +332,7 @@ bool aud_all_off(aud_engine_t *e, bool kill);
 uint32_t aud_clock(const aud_engine_t *e);                  // tick being rendered
 uint32_t aud_heard(const aud_engine_t *e, uint32_t latency_frames);
 void aud_grid(const aud_engine_t *e, aud_grid_t *g);
+// The engine starts at 960 ppqn, 4 beats (a bar is 3840 ticks), 120 BPM.
 // Tempo (bpm 20..300) applies at the next quant boundary; a ppqn (24..960) or
 // beats (1..16) change restarts the transport (as aud_transport_stop first).
 // Returns the tick the tempo applies at, or <0.

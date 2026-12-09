@@ -199,7 +199,7 @@ void on_start(void)
         T(audio_note_bend(nh, -1.5f)); T(audio_all_off(1)); T(audio_volume(0.8f));
         sg = audio_song_load("music/theme.mid");
         T(audio_song_play(sg, 1, 1.0f)); T(audio_song_pause(sg)); T(audio_song_stop(sg));
-        T(audio_stop(0)); T(audio_stop(-1)); T(audio_transport(120, 480, 4));
+        T(audio_stop(0)); T(audio_stop(-1)); T(audio_transport(120, 960, 4));
         T(audio_grid(&ag)); T(audio_clock()); T(audio_heard()); T(audio_stats(&ast));
     }
 

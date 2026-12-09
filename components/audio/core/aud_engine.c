@@ -246,7 +246,7 @@ void aud_reset(aud_engine_t *e)
     }
     e->clock = 0;
     e->tick_pos = 0;
-    e->ppqn = 480;
+    e->ppqn = 960;
     e->beats = 4;
     aud_tl_init(e);
     aud_tl_set_tempo(e, 120 * AUD_ONE);

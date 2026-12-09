@@ -172,13 +172,13 @@ local tests = {
   end},
   {"Echo, arp, slide", "timeline items: an arpeggio, a slide, an echo", function()
     audio.assign(7, echo_pluck)
-    audio.transport{bpm = 120, ppqn = 480, beats = 4}
+    audio.transport{bpm = 120, beats = 4}      -- the default ppqn is 960
     local g = audio.grid()
     local at = (audio.clock() // g.beat + 2) * g.beat
     audio.insert(7, {
-      {0, "note", {60, 64, 67}, 100, 480, mode = "arp", step = 120, params = {echo = 240}},
-      {960, "note", {60, 72}, 100, 480, mode = "slide", step = 240},
-      {1920, "note", {60, 64, 67}, 100, 240, params = {echo = 480}},
+      {0, "note", {60, 64, 67}, 100, 960, mode = "arp", step = 240, params = {echo = 480}},
+      {1920, "note", {60, 72}, 100, 960, mode = "slide", step = 480},
+      {3840, "note", {60, 64, 67}, 100, 480, params = {echo = 960}},
     }, {at = at})
     say("arp with echo, slide, chord with echo")
   end},
@@ -189,7 +189,7 @@ local tests = {
   end},
   {"Level", "channel 9: 1.0, 0.7, 0.4 (the gain is the square)", function()
     local lv = {1.0, 0.7, 0.4}
-    audio.level(9, lv[(audio.clock() // 480) % 3 + 1])
+    audio.level(9, lv[(audio.clock() // 960) % 3 + 1])
     say("level set")
   end},
   {"Freeze transport", "toggle: clock, timelines and arps stop", function()
@@ -199,7 +199,7 @@ local tests = {
   end},
   {"Patch switch", "channels 3 to 5 swapped at once, notes fade", function()
     for ch = 3, 5 do audio.note_on(ch, 55 + ch, 90) end
-    local pick = (audio.clock() // 480) % 2 == 0
+    local pick = (audio.clock() // 960) % 2 == 0
     audio.configure{channels = {
       {channel = 3, wave = pick and "square" or "saw", adsr = {2, 0, 1, 80}, volume = 0.4},
       {channel = 4, wave = pick and "saw" or "triangle", adsr = {2, 0, 1, 80}, volume = 0.4, bits = pick and 16 or 8},
@@ -224,7 +224,7 @@ local tests = {
   end},
   {"Click track", "on/off: 120 BPM on the grid, heap churn each tick", function()
     if click_on then audio.stop{channel = 9} click_on = false say("click stopped") return end
-    audio.transport{bpm = 120, ppqn = 480, beats = 4}
+    audio.transport{bpm = 120, beats = 4}
     next_bar = nil
     click_on = true
     say("click at 120 BPM")

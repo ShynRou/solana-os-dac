@@ -126,7 +126,8 @@ fade count, so a burst in one block keeps the cap. `voices = 1` is mono and
   them.
 - **Transport**: `aud_transport_run(false)` stops advancing `clock` and
   `tick_pos`, releases the voices the timelines started and lets queued edits apply
-  at once; `aud_transport_stop` is the playhead reset. A tempo change rescales
+  at once; `aud_transport_stop` is the playhead reset. The default grid is 960 ppqn in 4/4 (a bar is 3840 ticks); a caller may set any ppqn from 24 to 960
+  (that restarts the transport). A tempo change rescales
   the fraction of the current tick, so the clock never jumps.
 - **Channel gain**: `mute` and `level` (squared) move the channel's gain
   linearly over 5 ms; voices ramp to it within the segment like any other gain.

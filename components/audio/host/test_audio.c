@@ -421,10 +421,10 @@ TEST(test_a13_midi_cc74_sweep)
     aud_item_t items[80];
     int k = 0;
     uint32_t t = 0;
-    // 96 ticks per quarter in the file, 480 on the transport: x5
-    items[k++] = (aud_item_t){ .tick = 0, .kind = AUD_IT_NOTE, .a = 48, .b = 100, .v = (64 * 24 + 96) * 5 };
+    // 96 ticks per quarter in the file, 960 on the transport: x10
+    items[k++] = (aud_item_t){ .tick = 0, .kind = AUD_IT_NOTE, .a = 48, .b = 100, .v = (64 * 24 + 96) * 10 };
     for (int i = 0; i < 64; i++) {
-        t += 24 * 5;
+        t += 24 * 10;
         items[k++] = (aud_item_t){ .tick = t, .kind = AUD_IT_CC, .a = 74, .b = (uint8_t)(i * 2) };
     }
     aud_edit_opts_t eo = { .quant = 0 };
@@ -685,28 +685,28 @@ static uint64_t ref_ticks(uint64_t samples, uint32_t rate, double bpm, uint32_t 
 
 TEST(test_a20_clock_no_drift)
 {
-    // A20: 10 minutes at 120 BPM, 480 ppqn, 4 beats: clock % bar matches a
+    // A20: 10 minutes at 120 BPM, 960 ppqn, 4 beats: clock % bar matches a
     // bar counter from the sample count, with no drift.
     h_init(32000, 2, 0);
     aud_grid_t g;
     aud_grid(H.e, &g);
-    CHECK(g.ppqn == 480 && g.bar == 1920 && g.bpm_q16 == 120 * AUD_ONE, "grid %u %u", g.ppqn, g.bar);
+    CHECK(g.ppqn == 960 && g.bar == 3840 && g.bpm_q16 == 120 * AUD_ONE, "grid %u %u", g.ppqn, g.bar);
     uint64_t samples = 0;
     int worst = 0;
     for (int b = 0; b < 32000 * 600 / 256; b++) {
         aud_render(H.e, (int16_t[512]){0}, 256);
         samples += 256;
-        uint64_t want = ref_ticks(samples, 32000, 120, 480);
+        uint64_t want = ref_ticks(samples, 32000, 120, 960);
         int d = (int)((int64_t)aud_clock(H.e) - (int64_t)want);
         worst = abs(d) > worst ? abs(d) : worst;
     }
     CHECK(worst <= 1, "clock off by %d ticks", worst);
-    uint64_t want = ref_ticks(samples, 32000, 120, 480);
-    CHECK(aud_clock(H.e) % 1920 == want % 1920 || worst, "bar position %u vs %llu", aud_clock(H.e) % 1920,
-          (unsigned long long)(want % 1920));
+    uint64_t want = ref_ticks(samples, 32000, 120, 960);
+    CHECK(aud_clock(H.e) % 3840 == want % 3840 || worst, "bar position %u vs %llu", aud_clock(H.e) % 3840,
+          (unsigned long long)(want % 3840));
     // heard() lags by the latency
-    CHECK(aud_heard(H.e, 1536) == aud_clock(H.e) - 1536 * 480 * 2 / 32000 ||
-          aud_heard(H.e, 1536) == aud_clock(H.e) - 1536 * 480 * 2 / 32000 - 1, "heard %u clock %u",
+    CHECK(aud_heard(H.e, 1536) == aud_clock(H.e) - 1536 * 960 * 2 / 32000 ||
+          aud_heard(H.e, 1536) == aud_clock(H.e) - 1536 * 960 * 2 / 32000 - 1, "heard %u clock %u",
           aud_heard(H.e, 1536), aud_clock(H.e));
 }
 
@@ -738,21 +738,22 @@ TEST(test_a5_click_track)
             continue;
         }
         starts++;
-        double t_ideal = (double)H.trace[i].tick * 60.0 / (120.0 * 480.0) * 32000.0;
+        double t_ideal = (double)H.trace[i].tick * 60.0 / (120.0 * 960.0) * 32000.0;
         int err = (int)fabs(H.trace[i].sample - t_ideal);
         worst = err > worst ? err : worst;
     }
     CHECK(starts >= clicks - 2, "%d starts for %d clicks", starts, clicks);
-    CHECK(worst <= 2, "worst timing error %d samples", worst);
+    // spt is Q16 samples per tick: at 960 ppqn its rounding error adds up to a few samples over the 5 minutes.
+    CHECK(worst <= 4, "worst timing error %d samples", worst);
 }
 
 static void insert_bar(int ch, uint32_t at, const int *notes, int n, int len)
 {
     aud_item_t it[16];
     for (int i = 0; i < n; i++) {
-        it[i] = (aud_item_t){ .tick = (uint32_t)(i * 480), .kind = AUD_IT_NOTE, .a = (uint8_t)notes[i], .b = 100, .v = len };
+        it[i] = (aud_item_t){ .tick = (uint32_t)(i * 960), .kind = AUD_IT_NOTE, .a = (uint8_t)notes[i], .b = 100, .v = len };
     }
-    aud_edit_opts_t o = { .at = at, .quant = 1920 };
+    aud_edit_opts_t o = { .at = at, .quant = 3840 };
     int64_t r = aud_edit(H.e, AUD_ED_INSERT, ch, 0, 0, it, n, &o);
     CHECK(r == at, "insert applied at %lld, wanted %u", (long long)r, at);
 }
@@ -764,21 +765,21 @@ TEST(test_a21_update_before_start)
     h_init(32000, 2, 0);
     aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 30));
     int old[4] = { 60, 62, 64, 65 }, neu[4] = { 72, 74, 76, 77 };
-    insert_bar(0, 1920 * 2, old, 4, 240);
+    insert_bar(0, 3840 * 2, old, 4, 480);
     h_render(4096);
     aud_item_t it[4];
     for (int i = 0; i < 4; i++) {
-        it[i] = (aud_item_t){ .tick = (uint32_t)(i * 480), .kind = AUD_IT_NOTE, .a = (uint8_t)neu[i], .b = 100, .v = 240 };
+        it[i] = (aud_item_t){ .tick = (uint32_t)(i * 960), .kind = AUD_IT_NOTE, .a = (uint8_t)neu[i], .b = 100, .v = 480 };
     }
     aud_edit_opts_t o = { .quant = AUD_QUANT_NOW };
-    aud_edit(H.e, AUD_ED_UPDATE, 0, 1920 * 2, 1920 * 3, it, 4, &o);
+    aud_edit(H.e, AUD_ED_UPDATE, 0, 3840 * 2, 3840 * 3, it, 4, &o);
     h_render(32000 * 8);
     for (int i = 0; i < 4; i++) {
         CHECK(h_count(AUD_TRACE_START, 0, old[i]) == 0, "old note %d played", old[i]);
         CHECK(h_count(AUD_TRACE_START, 0, neu[i]) == 1, "new note %d played %d times", neu[i],
               h_count(AUD_TRACE_START, 0, neu[i]));
         const trace_ev_t *t = h_find(AUD_TRACE_START, 0, neu[i], 0);
-        CHECK(t && t->tick == 1920 * 2 + (uint32_t)i * 480, "note %d at tick %u", neu[i], t ? t->tick : 0);
+        CHECK(t && t->tick == 3840 * 2 + (uint32_t)i * 960, "note %d at tick %u", neu[i], t ? t->tick : 0);
     }
     aud_stats_t st;
     aud_stats(H.e, &st);
@@ -794,33 +795,33 @@ TEST(test_a22_a23_ownership)
         h_init(32000, 2, 0);
         aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 30));
         aud_item_t it[2] = {
-            { .tick = 0, .kind = AUD_IT_NOTE, .a = 50, .b = 100, .v = 1920 * 4 },        // before the range
-            { .tick = 1920, .kind = AUD_IT_NOTE, .a = 55, .b = 100, .v = 1920 * 4 },     // inside it
+            { .tick = 0, .kind = AUD_IT_NOTE, .a = 50, .b = 100, .v = 3840 * 4 },        // before the range
+            { .tick = 3840, .kind = AUD_IT_NOTE, .a = 55, .b = 100, .v = 3840 * 4 },     // inside it
         };
-        aud_edit_opts_t o = { .at = 1920, .quant = 1920 };
+        aud_edit_opts_t o = { .at = 3840, .quant = 3840 };
         aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, it, 2, &o);
-        // Let both start: 1920 + 1920 + a beat
-        while (aud_clock(H.e) < 1920 * 2 + 480) {
+        // Let both start: 3840 + 3840 + a beat
+        while (aud_clock(H.e) < 3840 * 2 + 960) {
             h_render(256);
         }
         CHECK(h_count(AUD_TRACE_START, 0, 50) == 1 && h_count(AUD_TRACE_START, 0, 55) == 1, "notes did not start");
-        aud_edit_opts_t u = { .quant = 1920, .trim = trim != 0 };
-        int64_t at = aud_edit(H.e, AUD_ED_UPDATE, 0, 1920 * 2, 1920 * 4, NULL, 0, &u);
-        CHECK(at == 1920 * 3, "update applies at %lld", (long long)at);
-        while (aud_clock(H.e) < 1920 * 3 + 100) {
+        aud_edit_opts_t u = { .quant = 3840, .trim = trim != 0 };
+        int64_t at = aud_edit(H.e, AUD_ED_UPDATE, 0, 3840 * 2, 3840 * 4, NULL, 0, &u);
+        CHECK(at == 3840 * 3, "update applies at %lld", (long long)at);
+        while (aud_clock(H.e) < 3840 * 3 + 100) {
             h_render(256);
         }
         const trace_ev_t *r55 = h_find(AUD_TRACE_RELEASE, 0, 55, 0), *r50 = h_find(AUD_TRACE_RELEASE, 0, 50, 0);
-        CHECK(r55 && r55->tick == 1920 * 3, "inside note released at %u", r55 ? r55->tick : 0);
+        CHECK(r55 && r55->tick == 3840 * 3, "inside note released at %u", r55 ? r55->tick : 0);
         if (trim) {
-            CHECK(r50 && r50->tick == 1920 * 3, "trim: earlier note released at %u", r50 ? r50->tick : 0);
+            CHECK(r50 && r50->tick == 3840 * 3, "trim: earlier note released at %u", r50 ? r50->tick : 0);
         } else {
             CHECK(!r50, "earlier note was released at %u", r50 ? r50->tick : 0);
-            while (aud_clock(H.e) < 1920 * 5 + 100) {
+            while (aud_clock(H.e) < 3840 * 5 + 100) {
                 h_render(256);
             }
             r50 = h_find(AUD_TRACE_RELEASE, 0, 50, 0);
-            CHECK(r50 && r50->tick == 1920 * 5, "earlier note ended at %u, wanted its own end", r50 ? r50->tick : 0);
+            CHECK(r50 && r50->tick == 3840 * 5, "earlier note ended at %u, wanted its own end", r50 ? r50->tick : 0);
         }
         h_render(32000);
         aud_stats_t st;
@@ -835,18 +836,18 @@ TEST(test_a24_late_edit)
     // call says so.
     h_init(32000, 2, 0);
     aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 30));
-    while (aud_clock(H.e) < 1920 - 4) {
+    while (aud_clock(H.e) < 3840 - 4) {
         h_render(64);
     }
     aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 100 };
-    aud_edit_opts_t o = { .at = 1920, .quant = 1920 };
+    aud_edit_opts_t o = { .at = 3840, .quant = 3840 };
     int64_t at = aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &o);
-    CHECK(at == 3840, "applied at %lld, wanted 3840", (long long)at);
-    while (aud_clock(H.e) < 4000) {
+    CHECK(at == 7680, "applied at %lld, wanted 7680", (long long)at);
+    while (aud_clock(H.e) < 8000) {
         h_render(256);
     }
     const trace_ev_t *t = h_find(AUD_TRACE_START, 0, 60, 0);
-    CHECK(t && t->tick == 3840, "played at %u", t ? t->tick : 0);
+    CHECK(t && t->tick == 7680, "played at %u", t ? t->tick : 0);
 }
 
 TEST(test_a25_a26_stop)
@@ -859,9 +860,9 @@ TEST(test_a25_a26_stop)
     aud_assign(H.e, 0, p);
     aud_assign(H.e, 1, p);
     int a[4] = { 60, 61, 62, 63 }, b[4] = { 70, 71, 72, 73 };
-    insert_bar(0, 1920, a, 4, 400);
-    insert_bar(1, 1920, b, 4, 400);
-    while (aud_clock(H.e) < 1920 + 100) {
+    insert_bar(0, 3840, a, 4, 800);
+    insert_bar(1, 3840, b, 4, 800);
+    while (aud_clock(H.e) < 3840 + 100) {
         h_render(256);
     }
     aud_edit_opts_t o = { .quant = AUD_QUANT_NOW };
@@ -871,7 +872,7 @@ TEST(test_a25_a26_stop)
     CHECK(h_count(AUD_TRACE_START, 1, -1) == 4, "channel 1 stopped: %d", h_count(AUD_TRACE_START, 1, -1));
     for (int i = 0; i < 4; i++) {
         const trace_ev_t *t = h_find(AUD_TRACE_START, 1, b[i], 0);
-        CHECK(t && t->tick == 1920 + (uint32_t)i * 480, "channel 1 note %d at %u", i, t ? t->tick : 0);
+        CHECK(t && t->tick == 3840 + (uint32_t)i * 960, "channel 1 note %d at %u", i, t ? t->tick : 0);
     }
     // A26: a looping song, ms-delay events pending, then stop{all}.
     uint8_t trk[256];
@@ -885,7 +886,7 @@ TEST(test_a25_a26_stop)
     size_t len;
     uint8_t *mid = midi_file(&len, 1, tr, &n, 96);
     int song = aud_song_load(H.e, mid, len);
-    aud_song_opts_t so = { .loop = true, .quant = 1920 };
+    aud_song_opts_t so = { .loop = true, .quant = 3840 };
     aud_song_play(H.e, song, &so);
     h_render(32000 * 4);
     int before = h_count(AUD_TRACE_START, 0, -1);
@@ -910,14 +911,14 @@ TEST(test_a27_tempo_change)
     // in step with the sample-count reference.
     h_init(48000, 2, 0);
     uint64_t samples = 0;
-    while (aud_clock(H.e) < 1920 + 700) {
+    while (aud_clock(H.e) < 3840 + 1400) {
         h_render(256);
         samples += 256;
     }
-    int64_t at = aud_transport(H.e, 90 * AUD_ONE, 0, 0, 480);       // next beat
-    CHECK(at == 1920 + 960, "tempo applies at %lld", (long long)at);
+    int64_t at = aud_transport(H.e, 90 * AUD_ONE, 0, 0, 960);       // next beat
+    CHECK(at == 3840 + 1920, "tempo applies at %lld", (long long)at);
     // Reference: ticks before `at` at 120 BPM, after it at 90.
-    double spt120 = 48000 * 60.0 / (120 * 480), spt90 = 48000 * 60.0 / (90 * 480);
+    double spt120 = 48000 * 60.0 / (120 * 960), spt90 = 48000 * 60.0 / (90 * 960);
     int worst = 0;
     uint32_t prev = aud_clock(H.e);
     for (int i = 0; i < 2000; i++) {
@@ -933,7 +934,7 @@ TEST(test_a27_tempo_change)
     CHECK(worst <= 1, "grid off by %d ticks after the tempo change", worst);
     aud_grid_t g;
     aud_grid(H.e, &g);
-    CHECK(g.bpm_q16 == 90 * AUD_ONE && g.bar == 1920, "grid %u bpm", g.bpm_q16 >> 16);
+    CHECK(g.bpm_q16 == 90 * AUD_ONE && g.bar == 3840, "grid %u bpm", g.bpm_q16 >> 16);
 }
 
 TEST(test_a28_timeline_flood)
@@ -1000,7 +1001,7 @@ TEST(test_song_tempo_and_pause)
     aud_grid(H.e, &g);
     CHECK(g.bpm_q16 >> 16 == 100, "follow tempo: %u BPM", g.bpm_q16 >> 16);
     const trace_ev_t *n2 = h_find(AUD_TRACE_START, 1, 62, 0);
-    CHECK(n2 && n2->tick == (uint32_t)at + 2 * 120 * 4, "third note at tick %u (start %lld)", n2 ? n2->tick : 0, (long long)at);
+    CHECK(n2 && n2->tick == (uint32_t)at + 2 * 120 * 8, "third note at tick %u (start %lld)", n2 ? n2->tick : 0, (long long)at);
     aud_song_pause(H.e, 0);
     h_render(16000);
     int played = h_count(AUD_TRACE_START, 1, -1);
@@ -1035,7 +1036,7 @@ TEST(test_reset_frees_everything)
     aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 30));
     aud_pool_alloc(H.e, 100000);
     int a[4] = { 60, 61, 62, 63 };
-    insert_bar(0, 1920, a, 4, 400);
+    insert_bar(0, 3840, a, 4, 800);
     aud_note_on(H.e, 0, 70, 100, 0, NULL, 0);
     h_render(32000);
     aud_reset(H.e);

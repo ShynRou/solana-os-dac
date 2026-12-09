@@ -925,7 +925,7 @@ int audio_song_play(audio_song s, int loop, float tempo);    // tempo 1.0: the f
 int audio_song_pause(audio_song s);
 int audio_song_stop(audio_song s);
 int audio_stop(int channel);                                 // 0..15, or -1 for every channel and the song
-int audio_transport(float bpm, int ppqn, int beats);
+int audio_transport(float bpm, int ppqn, int beats);          // 0 keeps ppqn / beats; the default is 960 ppqn, 4 beats
 int audio_grid(audio_grid_t *g);
 int32_t audio_clock(void);                                   // the tick being rendered
 int32_t audio_heard(void);                                   // the tick at the jack
