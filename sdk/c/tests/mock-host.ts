@@ -7,6 +7,11 @@
 // checking each leaves its frame as it found it.
 //
 //   bun tests/mock-host.ts app.wasm [--ticks n] [--keys up,select,...] [--quiet] [--trace]
+//                           [--expect calls.txt | --record calls.txt]
+//
+// --record writes, and --expect compares, the audio.* calls the app made with their arguments
+// as JSON, one per line (tests/audio/expected.txt): it checks what badge.h's audio wrappers
+// send, not just their argument types.
 //
 // Exit status 0 when nothing went wrong. This is not the badge: timings,
 // memory, the real API's answers and the screen are all fake.
@@ -25,6 +30,9 @@ const ticks = Number(opt('--ticks', '3'));
 const keyList = opt('--keys', 'up,down,left,right,select,back').split(',').filter(Boolean);
 const quiet = args.includes('--quiet');
 const trace = args.includes('--trace'); // print every API call with its arguments
+const expectFile = opt('--expect', '');
+const recordFile = opt('--record', '');
+const recorded: string[] = []; // the audio.* calls, see rec()
 
 // --- values -------------------------------------------------------------------
 const T = { NONE: -1, NIL: 0, BOOL: 1, INT: 2, NUM: 3, STR: 4, TABLE: 5, FN: 6, OBJ: 7 } as const;
@@ -147,6 +155,9 @@ const uiObj = (kind: string) =>
 const store = new Map<string, V>();
 let timerId = 0;
 let audioHandles = 0;
+let audioTick = 0;
+// Notes an audio.* call for --record / --expect: its name and its arguments as JSON.
+const rec = (name: string, a: V[]) => void recorded.push(`${name} ${JSON.stringify(a.map(v2js))}`);
 
 const api: Record<string, V> = {
   'ui.W': i(320),
@@ -204,12 +215,30 @@ const api: Record<string, V> = {
   'audio.available': fn(() => [b(true)]),
   'audio.init': fn((a) => (want(a, 't', 'audio.init'), [b(true)])),
   'audio.reset': fn(() => [b(true)]),
-  'audio.synth': fn((a) => (want(a, 't', 'audio.synth'), [i(++audioHandles)])),
+  'audio.synth': fn((a) => (want(a, 't', 'audio.synth'), rec('audio.synth', a), [i(++audioHandles)])),
+  'audio.synth_set': fn((a) => (want(a, 'i t', 'audio.synth_set'), rec('audio.synth_set', a), [b(true)])),
   'audio.bank': fn((a) => (want(a, 't', 'audio.bank'), [i(++audioHandles)])),
   'audio.bank_add': fn((a) => (want(a, 'i t', 'audio.bank_add'), [b(true)])),
   'audio.assign': fn((a) => (want(a, 'i i', 'audio.assign'), [b(true)])),
-  'audio.note_on': fn((a) => (want(a, 'i i i i? t?', 'audio.note_on'), [i(0x40000000 + ++audioHandles)])),
-  'audio.note_off': fn((a) => (want(a, 'i i? i?', 'audio.note_off'), [b(true)])),
+  'audio.note_on': fn((a) => (want(a, 'i i i i? t?', 'audio.note_on'), rec('audio.note_on', a), [i(0x40000000 + ++audioHandles)])),
+  'audio.note_off': fn((a) => (want(a, '* i? i?', 'audio.note_off'), rec('audio.note_off', a), [b(true)])),
+  'audio.chord': fn((a) => (want(a, 'i t i i i', 'audio.chord'), rec('audio.chord', a), [tbl([0x40000001, false, 0x40000003])])),
+  'audio.pressure': fn((a) => (want(a, 'i n i?', 'audio.pressure'), rec('audio.pressure', a), [b(true)])),
+  'audio.note_pressure': fn((a) => (want(a, 'i n i?', 'audio.note_pressure'), rec('audio.note_pressure', a), [b(true)])),
+  'audio.midi': fn((a) => (want(a, 'i i? i? i?', 'audio.midi'), rec('audio.midi', a), [b(true)])),
+  'audio.program': fn((a) => (want(a, 'i i i', 'audio.program'), rec('audio.program', a), [b(true)])),
+  'audio.nrpn': fn((a) => (want(a, 'i i i', 'audio.nrpn'), rec('audio.nrpn', a), [b(true)])),
+  'audio.rpn': fn((a) => (want(a, 'i i i', 'audio.rpn'), rec('audio.rpn', a), [b(true)])),
+  'audio.map_cc': fn((a) => (want(a, 'i i s n n', 'audio.map_cc'), rec('audio.map_cc', a), [b(true)])),
+  'audio.pressure_target': fn((a) => (want(a, 'i s n?', 'audio.pressure_target'), rec('audio.pressure_target', a), [b(true)])),
+  'audio.mpe': fn((a) => (want(a, 'tb', 'audio.mpe'), rec('audio.mpe', a), [b(true)])),
+  'audio.mute': fn((a) => (want(a, 'i b i?', 'audio.mute'), rec('audio.mute', a), [b(true)])),
+  'audio.level': fn((a) => (want(a, 'i n i?', 'audio.level'), rec('audio.level', a), [b(true)])),
+  'audio.configure': fn((a) => (want(a, 't', 'audio.configure'), rec('audio.configure', a), [b(true)])),
+  'audio.transport_stop': fn((a) => (want(a, '', 'audio.transport_stop'), rec('audio.transport_stop', a), [b(true)])),
+  'audio.insert': fn((a) => (want(a, 'i t t?', 'audio.insert'), rec('audio.insert', a), [i(audioTick += 3840)])),
+  'audio.update': fn((a) => (want(a, 'i i i t t?', 'audio.update'), rec('audio.update', a), [i(audioTick += 3840)])),
+  'audio.delete': fn((a) => (want(a, 'i i i t?', 'audio.delete'), rec('audio.delete', a), [i(audioTick += 3840)])),
   'audio.cc': fn((a) => (want(a, 'i i i i?', 'audio.cc'), [b(true)])),
   'audio.bend': fn((a) => (want(a, 'i n', 'audio.bend'), [b(true)])),
   'audio.param': fn((a) => (want(a, 'i s n i?', 'audio.param'), [b(true)])),
@@ -218,20 +247,26 @@ const api: Record<string, V> = {
   'audio.note_bend': fn((a) => (want(a, 'i n', 'audio.note_bend'), [b(true)])),
   'audio.all_off': fn((a) => (want(a, 'b?', 'audio.all_off'), [b(true)])),
   'audio.volume': fn((a) => (want(a, 'n', 'audio.volume'), [b(true)])),
-  'audio.stop': fn((a) => (want(a, 't', 'audio.stop'), [i(0)])),
-  'audio.transport': fn((a) => (want(a, 't', 'audio.transport'), [i(0)])),
+  'audio.stop': fn((a) => (want(a, 't', 'audio.stop'), rec('audio.stop', a), [i(0)])),
+  // answers a tick when the table sets a tempo, else true (as the firmware does)
+  'audio.transport': fn((a) => {
+    want(a, 't', 'audio.transport');
+    rec('audio.transport', a);
+    const t = a[0].t === 5 ? a[0].v : new Map();
+    return [t.has('bpm') || t.has('ppqn') || t.has('beats') ? i(1920) : b(true)];
+  }),
   'audio.grid': fn(() => [tbl({ ppqn: 960, beat: 960, bar: 3840, bpm: 120 })]),
   'audio.clock': fn(() => [i(100)]),
   'audio.heard': fn(() => [i(90)]),
   'audio.song': fn((a) => {
     want(a, 's', 'audio.song');
     return [obj('song', {
-      play: (x) => (want(x, 'o t?', 'song:play'), [i(0)]),
-      pause: (x) => (want(x, 'o t?', 'song:pause'), [i(0)]),
-      stop: (x) => (want(x, 'o t?', 'song:stop'), [i(0)]),
+      play: (x) => (want(x, 'o t?', 'song:play'), rec('song:play', x.slice(1)), [i(0)]),
+      pause: (x) => (want(x, 'o t?', 'song:pause'), rec('song:pause', x.slice(1)), [i(0)]),
+      stop: (x) => (want(x, 'o t?', 'song:stop'), rec('song:stop', x.slice(1)), [i(0)]),
     })];
   }),
-  'audio.stats': fn(() => [tbl({ cpu: 3.25, peak_cpu: 4.5, underruns: 0, dropped_events: 0, voices_active: 2, pool_used: 102400, pool_free: 946176, rate: 32000, channels: 2, stale: 0, ignored: 0, latency: 1536, running: true, dac_awake: true })]),
+  'audio.stats': fn(() => [tbl({ cpu: 3.25, peak_cpu: 4.5, underruns: 0, dropped_events: 0, voices_active: 2, pool_used: 102400, pool_free: 946176, rate: 32000, channels: 2, stale: 0, ignored: 0, latency: 1536, running: true, dac_awake: true, ramps_dropped: 1, tl_rejected: 2, tl_late: 3, tl_free: 1000, timeline_free: 1000, timeline_size: 1024, voices_stolen: 4, echo_dropped: 5, clipped: 6, transport_running: true })]),
   'timer.after': fn((a) => (want(a, 'i f', 'timer.after'), later(a[1], [], 'timer.after'), [i(++timerId)])),
   'timer.every': fn((a) => (want(a, 'i f', 'timer.every'), later(a[1], [], 'timer.every'), later(a[1], [], 'timer.every'), [i(++timerId)])),
   'timer.cancel': fn((a) => (want(a, 'i', 'timer.cancel'), [])),
@@ -781,5 +816,16 @@ if (stdoutBuf) out(`[stdout] ${stdoutBuf}`);
 
 const used = [...callsByName.keys()].length;
 console.log(`mock-host: ${file}: ${calls} API calls (${used} functions), ${delivered} callbacks delivered, ${blits} blits, ${frameCalls} frames, ${refs.size} refs held at exit${unknownNames.size ? `, unknown names: ${[...unknownNames].join(' ')}` : ''}`);
+if (recordFile) await Bun.write(recordFile, recorded.join('\n') + '\n');
+if (expectFile) {
+  const want_ = (await Bun.file(expectFile).text()).split('\n').filter(Boolean);
+  const n = Math.max(want_.length, recorded.length);
+  for (let k = 0; k < n; k++) {
+    if (want_[k] !== recorded[k]) {
+      problems.push(`audio call ${k + 1} differs from ${expectFile}:\n    expected ${want_[k] ?? '(none)'}\n    got      ${recorded[k] ?? '(none)'}`);
+      break;
+    }
+  }
+}
 for (const p of problems) console.log(`mock-host: PROBLEM: ${p}`);
 process.exit(problems.length ? 1 : 0);

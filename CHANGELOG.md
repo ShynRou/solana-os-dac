@@ -36,6 +36,14 @@ site changes that came with them live in the parent repository.
 - **`audio_*` in `sdk/c/include/badge.h`** (docs/C_API.md "audio"): C wrappers over the Lua
   `audio` module (synths, banks, notes, songs, clock, stats); the mock host and the
   API probe cover them.
+- **Every other `audio` call in C** (`sdk/c/include/badge.h`, docs/C_API.md "audio"): typed wrappers for
+  timelines (`audio_insert`, `audio_update`, `audio_delete`, `audio_timeline_stop` with `audio_item`
+  constructors and `audio_edit_opts`), `audio_configure`, `audio_mute`, `audio_level`, the transport
+  (`audio_transport_set`, `audio_tempo`, `audio_transport_run`, `audio_transport_reset`), songs with a quant,
+  chords, `audio_note_on_with`, aftertouch, raw MIDI, NRPN, RPN, CC maps and MPE; enums for waves, noises,
+  parameters and controllers; the synth, filter, LFO and stats structs gained the new fields (appended, so
+  existing code compiles unchanged). No ABI change. New example `sdk/c/examples/groove`; `sdk/c/tests/audio`
+  and `mock-host.ts --expect` check the tables each wrapper sends.
 
 ## 2.5.1 (2026-11-25)
 

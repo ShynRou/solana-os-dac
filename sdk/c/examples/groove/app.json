@@ -1,0 +1,3 @@
+{ "id": "groove", "name": "Groove", "version": "1.0.0", "lang": "c",
+  "summary": "A three-channel pattern player on the audio timelines: tempo, mute and transport from the keys.",
+  "icon": "audio", "accent": "14F195", "category": "demos", "permissions": ["audio"] }
