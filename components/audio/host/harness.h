@@ -14,7 +14,7 @@ typedef struct {
 
 typedef struct {
     aud_engine_t *e;
-    void *cold, *pool;
+    void *cold, *nodes, *pool;
     int16_t *pcm;           // everything rendered since the last h_clear
     size_t frames, cap;
     trace_ev_t trace[8192];

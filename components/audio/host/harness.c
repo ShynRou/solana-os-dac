@@ -18,8 +18,9 @@ void h_init(uint32_t rate, int channels, size_t pool)
     h_free();
     H.e = calloc(1, aud_engine_size());
     H.cold = calloc(1, aud_cold_size());
+    H.nodes = calloc(1, aud_nodes_size(AUD_TL_NODES));
     H.pool = pool ? calloc(1, pool) : NULL;
-    aud_init(H.e, H.cold, H.pool, pool, rate, channels);
+    aud_init(H.e, H.cold, H.nodes, AUD_TL_NODES, H.pool, pool, rate, channels);
     aud_set_trace(H.e, trace_fn, NULL);
     H.block = 256;
     h_clear();
@@ -29,9 +30,10 @@ void h_free(void)
 {
     free(H.e);
     free(H.cold);
+    free(H.nodes);
     free(H.pool);
     free(H.pcm);
-    H.e = NULL, H.cold = H.pool = NULL, H.pcm = NULL;
+    H.e = NULL, H.cold = H.nodes = H.pool = NULL, H.pcm = NULL;
     H.cap = H.frames = 0;
 }
 

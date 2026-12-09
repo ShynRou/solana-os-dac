@@ -332,7 +332,8 @@ struct aud_engine {
     bool tick_fresh;                // tick_done is unset (start of a run)
     bool running;                   // the transport runs
     aud_defer_t defers[AUD_DEFERS];
-    aud_item_t nodes[AUD_TL_NODES]; // timeline items: the hot state, internal RAM
+    aud_item_t *nodes;              // timeline items: the hot state, internal RAM (its own block)
+    uint32_t nnodes;
     uint16_t tl_free_head;
     uint32_t tl_free;
     uint32_t blocks;                // blocks rendered (patch slot reuse)

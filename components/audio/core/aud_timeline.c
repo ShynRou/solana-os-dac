@@ -18,11 +18,11 @@
 
 void aud_tl_init(aud_engine_t *e)
 {
-    for (int i = 0; i < AUD_TL_NODES; i++) {
-        NODES[i].next = (uint16_t)(i + 1 < AUD_TL_NODES ? i + 1 : AUD_NONE16);
+    for (uint32_t i = 0; i < e->nnodes; i++) {
+        NODES[i].next = (uint16_t)(i + 1 < e->nnodes ? i + 1 : AUD_NONE16);
     }
-    e->tl_free_head = 0;
-    e->tl_free = AUD_TL_NODES;
+    e->tl_free_head = e->nnodes ? 0 : AUD_NONE16;
+    e->tl_free = e->nnodes;
     for (int ch = 0; ch < AUD_CHANNELS; ch++) {
         e->chans[ch].head = AUD_NONE16;
     }

@@ -973,6 +973,36 @@ TEST(test_a28_timeline_flood)
     CHECK(voice_of(h) != NULL, "playback stopped");
 }
 
+TEST(test_short_timeline_pool)
+{
+    // The badge takes fewer nodes when internal RAM is short: the pool is the
+    // caller's block, sized at init. A minimum pool still holds a full edit,
+    // reports its size, refuses what doesn't fit whole and keeps playing.
+    h_init(32000, 2, 0);
+    free(H.nodes);
+    H.nodes = calloc(1, aud_nodes_size(AUD_TL_NODES_MIN));
+    aud_init(H.e, H.cold, H.nodes, AUD_TL_NODES_MIN, H.pool, 0, 32000, 2);
+    aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 30));
+    aud_stats_t st;
+    aud_stats(H.e, &st);
+    CHECK(st.timeline_size == AUD_TL_NODES_MIN && st.tl_free == AUD_TL_NODES_MIN, "size %u, free %u", st.timeline_size, st.tl_free);
+    aud_item_t it[AUD_STAGE_ITEMS];
+    for (int i = 0; i < AUD_STAGE_ITEMS; i++) {
+        it[i] = (aud_item_t){ .tick = (uint32_t)i * 10, .kind = AUD_IT_CC, .a = 7, .b = 100 };
+    }
+    aud_edit_opts_t o = { .at = 100000 };
+    CHECK(aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, it, AUD_STAGE_ITEMS, &o) >= 0, "a full edit fits the minimum pool");
+    h_render(256);
+    o.at = 104000;
+    CHECK(aud_edit(H.e, AUD_ED_INSERT, 1, 0, 0, it, AUD_STAGE_ITEMS, &o) < 0, "the second is refused whole");
+    h_render(256);
+    aud_stats(H.e, &st);
+    CHECK(st.tl_free == AUD_TL_NODES_MIN - AUD_STAGE_ITEMS, "free %u", st.tl_free);
+    uint32_t h = aud_note_on(H.e, 0, 60, 100, 0, NULL, 0);
+    h_render(512);
+    CHECK(voice_of(h) != NULL, "playback stopped");
+}
+
 TEST(test_song_tempo_and_pause)
 {
     // FR-20: a format 1 file (tempo track + notes) with follow_song_tempo,
@@ -1169,9 +1199,9 @@ static void cpu_figure(void)
                "%.2f%% of one host core (x%.1f); the badge's figure comes from audio.stats()\n",
                AUD_VOICES, rate, plain, loaded, loaded / plain);
     }
-    printf("ram: engine block %zu bytes (internal), cold block %zu bytes (PSRAM), timeline %d nodes x %zu bytes = %zu bytes, "
-           "voice %zu bytes\n", aud_engine_size(), aud_cold_size(), AUD_TL_NODES, sizeof(aud_item_t),
-           (size_t)AUD_TL_NODES * sizeof(aud_item_t), sizeof(aud_voice_t));
+    printf("ram: engine block %zu bytes (internal) plus timeline %d nodes x %zu bytes = %zu bytes (internal, own block), "
+           "cold block %zu bytes (PSRAM), voice %zu bytes\n", aud_engine_size(), AUD_TL_NODES, sizeof(aud_item_t),
+           aud_nodes_size(AUD_TL_NODES), aud_cold_size(), sizeof(aud_voice_t));
 }
 
 // ---------------------------------------------------------------------------
@@ -1346,6 +1376,7 @@ int main(int argc, char **argv)
     RUN(test_a25_a26_stop);
     RUN(test_a27_tempo_change);
     RUN(test_a28_timeline_flood);
+    RUN(test_short_timeline_pool);
     RUN(test_song_tempo_and_pause);
     RUN(test_transport_restart);
     RUN(test_reset_frees_everything);
