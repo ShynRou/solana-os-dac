@@ -39,8 +39,12 @@
 #define AUD_MAPS            8           // audio.map_cc bindings per channel
 #define AUD_MAP_DEFS        64          // map_cc definitions per run
 #ifndef AUD_TL_NODES
-#define AUD_TL_NODES        1024        // timeline items, all channels (build option; 48 bytes each, in the engine block)
+#define AUD_TL_NODES        1024        // timeline items the build asks for, all channels (48 bytes each, internal RAM)
 #endif
+#ifndef AUD_TL_NODES_MIN
+#define AUD_TL_NODES_MIN    256         // the fewest the badge runs with: one full edit (AUD_STAGE_ITEMS) fits
+#endif
+#define AUD_TL_NODES_MAX    65534       // items link by 16-bit index
 #define AUD_DEFERS          32          // notes the engine has scheduled itself: echo repeats, arpeggio and slide steps
 #define AUD_ITEM_PARAMS     11          // note parameters one timeline item carries
 #define AUD_NOTES_PER_ITEM  4           // notes in one item (chord, arpeggio, slide)
@@ -240,14 +244,19 @@ typedef struct {
 
 typedef struct aud_engine aud_engine_t;
 
-// Memory: the engine is three blocks the caller allocates.
-//   aud_engine_size()  hot state (voices, channels, rings): internal RAM
-//   aud_cold_size()    timelines, staging, banks, patches, songs: PSRAM is fine
-//   pool               sample and song data: PSRAM
+// Memory: the engine is four blocks the caller allocates.
+//   aud_engine_size()    hot state (voices, channels, rings): internal RAM
+//   aud_nodes_size(n)    the timeline's n items: internal RAM, but its own block, so
+//                        the caller can take as many as the heap has room for
+//                        (AUD_TL_NODES_MIN..AUD_TL_NODES at most; stats report timeline_size)
+//   aud_cold_size()      staging, banks, patches, songs: PSRAM is fine
+//   pool                 sample and song data: PSRAM
 size_t aud_engine_size(void);
+size_t aud_nodes_size(uint32_t n);
 size_t aud_cold_size(void);
 // rate: 8000..48000; channels: 1 or 2. Clears everything.
-void aud_init(aud_engine_t *e, void *cold, void *pool, size_t pool_size, uint32_t rate, int channels);
+void aud_init(aud_engine_t *e, void *cold, void *nodes, uint32_t nnodes, void *pool, size_t pool_size, uint32_t rate,
+              int channels);
 // [C] Silence and forget everything the app made (patches, banks, songs,
 // timelines, the pool); keeps the rate and memory.
 void aud_reset(aud_engine_t *e);
