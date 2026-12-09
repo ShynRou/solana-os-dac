@@ -43,12 +43,12 @@
 // (components/audio/CMakeLists.txt); this default is what the emulator and the
 // host tests get, and it matches that option's Kconfig default (384).
 #ifndef AUD_TL_NODES
-#define AUD_TL_NODES        384
+#define AUD_TL_NODES        384         // timeline items the build asks for, all channels (48 bytes each, internal RAM)
 #endif
 #ifndef AUD_TL_NODES_MIN
-#define AUD_TL_NODES_MIN    256         // the fewest the badge runs with: one full edit (AUD_STAGE_ITEMS) fits
+#define AUD_TL_NODES_MIN    128           // the fewest the badge runs with: one full edit (AUD_STAGE_ITEMS) fits
 #endif
-#define AUD_TL_NODES_MAX    65534       // items link by 16-bit index
+#define AUD_TL_NODES_MAX    4096         // items link by 16-bit index
 #define AUD_DEFERS          32          // notes the engine has scheduled itself: echo repeats, arpeggio and slide steps
 #define AUD_ITEM_PARAMS     11          // note parameters one timeline item carries
 #define AUD_NOTES_PER_ITEM  4           // notes in one item (chord, arpeggio, slide)
