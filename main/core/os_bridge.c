@@ -878,8 +878,8 @@ static void kb_open(void)
 {
     s_ui.kb_box = lv_obj_create(s_ui.root);
     lv_obj_remove_style_all(s_ui.kb_box);
-    lv_obj_set_size(s_ui.kb_box, OS_ROOT_W, OS_ROOT_H);
-    lv_obj_set_pos(s_ui.kb_box, 0, OS_STATUS_H);
+    lv_obj_set_size(s_ui.kb_box, OS_ROOT_W, os_root_h());
+    lv_obj_set_pos(s_ui.kb_box, 0, os_root_y());
     lv_obj_set_scrollable(s_ui.kb_box, false);
     s_ui.kb = ui_kb_create(s_ui.kb_box, "Other badge's code, e.g. 7K2Q9M 489433", OS_BRIDGE_CODE_LEN - 1);
 }

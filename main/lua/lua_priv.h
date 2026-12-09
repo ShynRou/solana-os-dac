@@ -226,6 +226,7 @@ typedef struct lh {
     // Task and lifecycle
     TaskHandle_t task;
     volatile bool quit;         // the OS is closing the app
+    volatile bool abort_req;    // force close (SELECT + CANCEL held, os.h): stop at the next instruction
     bool exit_req;              // sys.exit()
     bool ui_off;                // shutting down without the LVGL lock: UI calls do nothing
     bool failed;                // the error screen is up

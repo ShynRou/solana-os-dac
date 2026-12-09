@@ -93,6 +93,33 @@ const bug = (m: string): never => {
   throw new AppBug(m);
 };
 
+// An audio timeline's item list: each {tick, kind, ...} with the arguments its kind takes.
+function checkItems(list: V, name: string) {
+  const kinds: Record<string, string> = { note: 'ii', cc: 'ii', bend: 'n', pressure: 'n', program: 'i', param: 'sn' };
+  const n = tlen(list);
+  if (list.t !== 5 || n === 0) bug(`${name}: no items`);
+  for (let k = 1; k <= n; k++) {
+    const it = (list as Extract<V, { t: 5 }>).v.get(k)!;
+    if (it.t !== 5) bug(`${name}: item ${k} is not a table`);
+    const m = (it as Extract<V, { t: 5 }>).v;
+    const tick = m.get(1), kind = m.get(2);
+    if (!tick || tick.t !== 2) bug(`${name}: item ${k} has no integer tick`);
+    const kindName = kind && kind.t === 4 ? dec.decode(kind.v) : '';
+    if (!(kindName in kinds)) bug(`${name}: item ${k} has kind '${kindName}'`);
+    if (kindName === 'note') {
+      const notes = m.get(3);
+      if (!notes || (notes.t !== 2 && notes.t !== 5)) bug(`${name}: item ${k}: a note is a number or a list`);
+      for (const f of [4, 5]) if (!m.get(f) || m.get(f)!.t !== 2) bug(`${name}: item ${k}: velocity and length are integers`);
+    } else {
+      [...kinds[kindName]].forEach((c, j) => {
+        const v = m.get(3 + j);
+        const ok = v && (c === 'i' ? v.t === 2 : c === 'n' ? v.t === 2 || v.t === 3 : v.t === 4);
+        if (!ok) bug(`${name}: item ${k} (${kindName}) argument ${j + 1} has the wrong type`);
+      });
+    }
+  }
+}
+
 // --- the fake Lua API -------------------------------------------------------------
 // want(args, spec, name): i int, n number, s string, t table, f function, b bool,
 // o object, x string-or-table-or-object (an image source), c colour (string or
@@ -219,6 +246,28 @@ const api: Record<string, V> = {
   'audio.all_off': fn((a) => (want(a, 'b?', 'audio.all_off'), [b(true)])),
   'audio.volume': fn((a) => (want(a, 'n', 'audio.volume'), [b(true)])),
   'audio.stop': fn((a) => (want(a, 't', 'audio.stop'), [i(0)])),
+  'audio.pressure': fn((a) => (want(a, 'i n i?', 'audio.pressure'), [b(true)])),
+  'audio.note_pressure': fn((a) => (want(a, 'i n i?', 'audio.note_pressure'), [b(true)])),
+  'audio.midi': fn((a) => (want(a, 'i i i i?', 'audio.midi'), [b(true)])),
+  'audio.program': fn((a) => (want(a, 'i i i', 'audio.program'), [b(true)])),
+  'audio.mute': fn((a) => (want(a, 'i b i?', 'audio.mute'), [b(true)])),
+  'audio.level': fn((a) => (want(a, 'i n i?', 'audio.level'), [b(true)])),
+  'audio.nrpn': fn((a) => (want(a, 'i i i', 'audio.nrpn'), [b(true)])),
+  'audio.rpn': fn((a) => (want(a, 'i i i', 'audio.rpn'), [b(true)])),
+  'audio.map_cc': fn((a) => (want(a, 'i i s n n', 'audio.map_cc'), [b(true)])),
+  'audio.pressure_target': fn((a) => (want(a, 'i s n', 'audio.pressure_target'), [b(true)])),
+  'audio.mpe': fn((a) => (want(a, '*', 'audio.mpe'), [b(true)])),
+  'audio.chord': fn((a) => {
+    want(a, 'i t i i? i?', 'audio.chord');
+    const notes = a[1].t === 5 ? a[1].v.size : 0;
+    const out = new Map<number, V>();
+    for (let k = 1; k <= notes; k++) out.set(k, i(0x40000000 + ++audioHandles));
+    return [{ t: 5, v: out }];
+  }),
+  'audio.transport_stop': fn(() => [b(true)]),
+  'audio.insert': fn((a) => (want(a, 'i t t?', 'audio.insert'), checkItems(a[1], 'audio.insert'), [i(3840)])),
+  'audio.update': fn((a) => (want(a, 'i i i t t?', 'audio.update'), checkItems(a[3], 'audio.update'), [i(3840)])),
+  'audio.delete': fn((a) => (want(a, 'i i i t?', 'audio.delete'), [i(3840)])),
   'audio.transport': fn((a) => (want(a, 't', 'audio.transport'), [i(0)])),
   'audio.grid': fn(() => [tbl({ ppqn: 960, beat: 960, bar: 3840, bpm: 120 })]),
   'audio.clock': fn(() => [i(100)]),
