@@ -74,6 +74,8 @@ here, next to the host that implements it; the site renders it at `/apps/docs`.
 So do the quest-building guide (`docs/QUESTS.md`, at `/apps/docs/quests`) and
 the connectivity guide with its examples (`docs/CONNECTIVITY.md`, `docs/examples/`, at
 `/apps/docs/connectivity`).
+The audio engine's full guide and reference, for Lua, C and firmware, is
+[docs/AUDIO.md](docs/AUDIO.md).
 A few tools assume that
 layout: `tools/export_web.ts` / `tools/build_web.sh`, `tools/gen_assets.sh`
 (brand fonts) and the emulator build (writes to `../web/static/emulator`).

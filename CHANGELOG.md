@@ -8,6 +8,13 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio documentation** (`docs/AUDIO.md`): a complete guide and reference to the audio
+  interface for Lua, the C SDK and firmware (patches, parameters and the three layers, notes,
+  controllers, the clock, timelines and quantised edits, `audio.configure`, voice allocation,
+  timing, budgets, build options, troubleshooting, a table per function). Corrected
+  `LUA_API.md`, `badge.h` and `aud.h` where they disagreed with the code: 24 voices (not 16),
+  `voices` caps 2..24, sample files up to 256 KB, CC 70 selects a layer or wave rather than being
+  relative, bank keys default to every key, and `bits` 5..15 land on 8 or 12 bits.
 - **Audio engine features** (`components/audio`, `docs/LUA_API.md` "audio"): two-operator FM
   (`fm_ratio` 1.05 to 10, `fm_depth`), a tilt filter (`tilt` -1 to 1, low-pass to bypass to
   high-pass, an exact bypass at 0), a per-sample LFO to 500 Hz with a start phase

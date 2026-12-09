@@ -1403,7 +1403,7 @@ typedef struct {
     const char *wave;           // "sine" "pulse" "saw" "triangle" "noise" (default "sine")
     const char *noise;          // with wave "noise": "white" "pink" "brown" "metallic" "digital"
     float pw;                   // pulse width 0.05..0.95
-    int voices;                 // 0 no cap, 1 mono, 2..16 a cap
+    int voices;                 // 0 no cap, 1 mono, 2..24 a cap
     int legato;                 // with voices 1: keep the envelope running
     const audio_adsr *adsr;
     const audio_filter *filter;
@@ -1418,7 +1418,7 @@ typedef struct {
 typedef struct {
     const char *file;           // "smp/kick.wav"
     int root;                   // the note it sounds at
-    int key_lo, key_hi;         // the notes it answers (both 0: just root)
+    int key_lo, key_hi;         // the notes it answers (both 0: every key, 0..127)
     const audio_adsr *adsr;     // NULL: the engine's default
     int loop_start, loop_end;   // sustain loop in frames (both 0: none)
 } audio_sample;
