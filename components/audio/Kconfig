@@ -39,6 +39,16 @@ config SOLANA_AUDIO_RESERVE_KB
     int "PSRAM the pool always leaves free (KB)"
     default 512
 
+config SOLANA_AUDIO_TIMELINE_NODES
+    int "Timeline items (48 bytes each, internal RAM)"
+    default 1024
+    range 128 4096
+    help
+        The pool every channel's scheduled notes and events come from. One
+        item is one step of a pattern: chords, arpeggios, slides and echo
+        repeats are expanded by the mixer and take none. 1024 items are
+        48 KB of internal RAM; the stats report timeline_free.
+
 config SOLANA_AUDIO_SILENCE_S
     int "Seconds of silence before the DAC powers down"
     default 10

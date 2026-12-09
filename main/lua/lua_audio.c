@@ -149,9 +149,9 @@ static uint32_t opt_quant(lua_State *L, int idx, const char *k)
         const char *s = lua_tostring(L, -1);
         aud_grid_t g;
         audio_grid(&g);
-        q = !strcmp(s, "bar") ? g.bar : !strcmp(s, "beat") ? g.beat : 0;
-        if (strcmp(s, "bar") && strcmp(s, "beat") && strcmp(s, "now")) {
-            luaL_error(L, "audio: quant is a tick count, \"now\", \"beat\" or \"bar\"");
+        q = !strcmp(s, "bar") ? g.bar : !strcmp(s, "beat") ? g.beat : !strcmp(s, "tick") ? 1 : 0;
+        if (strcmp(s, "bar") && strcmp(s, "beat") && strcmp(s, "tick") && strcmp(s, "now")) {
+            luaL_error(L, "audio: quant is a tick count, \"now\", \"tick\", \"beat\" or \"bar\"");
         }
     } else if (!lua_isnil(L, -1)) {
         lua_Integer v = luaL_checkinteger(L, -1);
@@ -192,18 +192,25 @@ static int l_reset(lua_State *L)
 
 // The last four are shorthands for wave = "noise" with that noise.
 static const char *const s_waves[] = { "sine", "pulse", "saw", "triangle", "noise",
-                                       "pink", "brown", "metallic", "digital", NULL };
+                                       "square", "pink", "brown", "metallic", "digital", NULL };
+#define SQUARE_WAVE 5
 static const char *const s_noises[] = { "white", "pink", "brown", "metallic", "digital", NULL };
 
 static void read_synth(lua_State *L, int t, audio_synth_t *s)
 {
     audio_synth_default(s);
+    bool square = false;
     lua_getfield(L, t, "wave");
     if (!lua_isnil(L, -1)) {
         int w = luaL_checkoption(L, -1, NULL, s_waves);
-        s->wave = w < AUD_WAVE_COUNT ? w : AUD_WAVE_NOISE;
-        if (w >= AUD_WAVE_COUNT) {
-            s->noise = w - AUD_WAVE_COUNT + AUD_NOISE_PINK;
+        if (w == SQUARE_WAVE) {             // a square is a pulse at 50%
+            s->wave = AUD_WAVE_PULSE;
+            square = true;
+        } else {
+            s->wave = w < AUD_WAVE_COUNT ? w : AUD_WAVE_NOISE;
+            if (w >= AUD_WAVE_COUNT) {
+                s->noise = w - SQUARE_WAVE + AUD_NOISE_PINK - 1;
+            }
         }
     }
     lua_pop(L, 1);
@@ -215,7 +222,7 @@ static void read_synth(lua_State *L, int t, audio_synth_t *s)
     lua_getfield(L, t, "voices");
     if (!lua_isnil(L, -1)) {
         lua_Integer n = luaL_checkinteger(L, -1);
-        luaL_argcheck(L, n >= 0 && n <= AUD_VOICES, 1, "voices is 0 (no limit) to 16");
+        luaL_argcheck(L, n >= 0 && n <= AUD_VOICES, 1, "voices is 0 (no limit) to 24");
         s->voices = (int)n;
     }
     lua_pop(L, 1);
@@ -224,6 +231,12 @@ static void read_synth(lua_State *L, int t, audio_synth_t *s)
     }
     s->legato = fbool(L, t, "legato", false);
     s->pw = fnum(L, t, "pw", s->pw);
+    if (square) {
+        s->pw = 0.5f;
+    }
+    s->bits = (int)fnum(L, t, "bits", 16);
+    s->echo = (int)fnum(L, t, "echo", 0);
+    s->reserve = (int)fnum(L, t, "reserve", 0);
     s->volume = fnum(L, t, "volume", s->volume);
     s->pan = fnum(L, t, "pan", 0);
     s->detune = fnum(L, t, "detune", 0);
@@ -239,6 +252,13 @@ static void read_synth(lua_State *L, int t, audio_synth_t *s)
     if (fsub(L, t, "filter")) {
         int f = lua_gettop(L);
         s->filter = fbool(L, f, "on", true);
+        lua_getfield(L, f, "mode");
+        if (!lua_isnil(L, -1)) {
+            static const char *const modes[] = { "lp", "tilt", NULL };
+            s->filter_mode = luaL_checkoption(L, -1, NULL, modes) == 1 ? AUD_FILTER_TILT : AUD_FILTER_LP;
+        }
+        lua_pop(L, 1);
+        s->tilt = fnum(L, f, "tilt", 0);
         s->cutoff = fnum(L, f, "cutoff", 1);
         s->res = fnum(L, f, "res", 0);
         s->fenv = fnum(L, f, "env", 0);
@@ -252,13 +272,20 @@ static void read_synth(lua_State *L, int t, audio_synth_t *s)
         s->tremolo = fnum(L, f, "tremolo", 0);
         s->lfo_cutoff = fnum(L, f, "cutoff", 0);
         s->lfo_delay = fnum(L, f, "delay", 0);
+        s->lfo_phase = fnum(L, f, "phase", 0);
+        lua_pop(L, 1);
+    }
+    if (fsub(L, t, "fm")) {
+        int f = lua_gettop(L);
+        s->fm_ratio = fnum(L, f, "ratio", s->fm_ratio);
+        s->fm_depth = fnum(L, f, "depth", 0);
         lua_pop(L, 1);
     }
 }
 
-// audio.synth{wave=, noise=, voices=, mono=, legato=, pw=, adsr={a,d,s,r}, filter={cutoff=, res=, env=,
-// key_track=}, lfo={rate=, vibrato=, tremolo=, cutoff=, delay=}, volume=,
-// pan=, detune=, portamento=} -> handle
+// audio.synth{wave=, noise=, voices=, mono=, legato=, reserve=, pw=, bits=, echo=, adsr={a,d,s,r},
+// filter={mode=, cutoff=, res=, env=, key_track=, tilt=}, fm={ratio=, depth=},
+// lfo={rate=, vibrato=, tremolo=, cutoff=, delay=, phase=}, volume=, pan=, detune=, portamento=} -> handle
 static int l_synth(lua_State *L)
 {
     LIVE();
@@ -449,7 +476,7 @@ static int l_chord(lua_State *L)
     uint32_t d = opt_ms(L, 4);
     uint32_t strum = opt_ms(L, 5);
     int count = (int)luaL_len(L, 2);
-    luaL_argcheck(L, count >= 1 && count <= AUD_VOICES, 2, "1 to 16 notes");
+    luaL_argcheck(L, count >= 1 && count <= AUD_VOICES, 2, "1 to 24 notes");
     int notes[AUD_VOICES];
     uint32_t h[AUD_VOICES];
     for (int i = 0; i < count; i++) {
@@ -684,17 +711,53 @@ static int m_stop(lua_State *L)
 // ---------------------------------------------------------------------------
 // Clock, grid and timelines
 
-// audio.transport{bpm=, ppqn=, beats=, quant=} -> the tick the tempo applies at
+static bool has_field(lua_State *L, int idx, const char *k)
+{
+    bool has = lua_getfield(L, idx, k) != LUA_TNIL;
+    lua_pop(L, 1);
+    return has;
+}
+
+// audio.transport{bpm=, ppqn=, beats=, quant=, run=, reset=} -> the tick the tempo applies at
+// (or true). reset: the playhead to 0, timelines cleared; then bpm; then run:
+// false freezes the clock, the timelines and their notes, true resumes.
 static int l_transport(lua_State *L)
 {
     LIVE();
     luaL_checktype(L, 1, LUA_TTABLE);
     aud_grid_t g;
     audio_grid(&g);
-    float bpm = fnum(L, 1, "bpm", g.bpm_q16 ? g.bpm_q16 / 65536.0f : 120);
-    int ppqn = (int)fnum(L, 1, "ppqn", 0);
-    int beats = (int)fnum(L, 1, "beats", 0);
-    return push_tick(L, audio_transport(bpm, ppqn, beats, opt_quant(L, 1, "quant")));
+    bool has_bpm = has_field(L, 1, "bpm") || has_field(L, 1, "ppqn") || has_field(L, 1, "beats");
+    bool has_run = has_field(L, 1, "run");
+    bool run = fbool(L, 1, "run", true);
+    int rc = 0;
+    if (fbool(L, 1, "reset", false)) {
+        rc = audio_transport_stop();
+        if (rc < 0) {
+            return fail(L, rc, NULL);
+        }
+    }
+    int64_t tick = 0;
+    if (has_bpm) {
+        float bpm = fnum(L, 1, "bpm", g.bpm_q16 ? g.bpm_q16 / 65536.0f : 120);
+        int ppqn = (int)fnum(L, 1, "ppqn", 0);
+        int beats = (int)fnum(L, 1, "beats", 0);
+        tick = audio_transport(bpm, ppqn, beats, opt_quant(L, 1, "quant"));
+        if (tick < 0) {
+            return push_tick(L, tick);
+        }
+    }
+    if (has_run) {
+        rc = audio_transport_run(run);
+        if (rc < 0) {
+            return fail(L, rc, NULL);
+        }
+    }
+    if (has_bpm) {
+        return push_tick(L, tick);
+    }
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
 static int l_transport_stop(lua_State *L)
@@ -735,6 +798,7 @@ static int l_heard(lua_State *L)
 }
 
 static const char *const s_kinds[] = { "note", "cc", "bend", "pressure", "program", "param", NULL };
+static const char *const s_modes[] = { "chord", "arp", "slide", NULL };
 
 static uint8_t u8f(lua_State *L, int t, int i)
 {
@@ -757,11 +821,50 @@ static void read_item(lua_State *L, int t, aud_item_t *it)
     it->id = (uint8_t)fnum(L, t, "id", 0);
     it->ref = (uint8_t)fnum(L, t, "ref", 0);
     switch (it->kind) {
-    case AUD_IT_NOTE:
-        it->a = u8f(L, t, 3);
+    case AUD_IT_NOTE: {
+        // {tick, "note", note or {notes}, vel, length; mode=, step=, params={name=value}, id=}
+        lua_geti(L, t, 3);
+        if (lua_istable(L, -1)) {
+            int nl = (int)luaL_len(L, -1);
+            luaL_argcheck(L, nl >= 1 && nl <= AUD_NOTES_PER_ITEM, t, "a note list holds 1 to 4 notes");
+            for (int k = 0; k < nl; k++) {
+                uint8_t n8 = u8f(L, lua_gettop(L), k + 1);
+                if (k == 0) {
+                    it->a = n8;
+                } else {
+                    it->notes[k - 1] = n8;
+                }
+            }
+            it->nnotes = (uint8_t)nl;
+        } else {
+            it->a = u8f(L, t, 3);
+        }
+        lua_pop(L, 1);
         it->b = u8f(L, t, 4);
         it->v = (int32_t)inum(L, t, 5, 0);
+        it->step = (uint16_t)fnum(L, t, "step", 0);
+        lua_getfield(L, t, "mode");
+        if (!lua_isnil(L, -1)) {
+            it->flags = (uint8_t)(luaL_checkoption(L, -1, NULL, s_modes) << AUD_ITEM_MODE_SHIFT);
+        }
+        lua_pop(L, 1);
+        if (fsub(L, t, "params")) {
+            int pt = lua_gettop(L);
+            lua_pushnil(L);
+            while (lua_next(L, pt)) {
+                int p = aud_param_find(lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "");
+                if (p < 0) {
+                    luaL_argerror(L, pt, "parameter names as keys");
+                }
+                if (!aud_item_set_param(it, p, audio_param_value(p, (float)luaL_checknumber(L, -1)))) {
+                    luaL_argerror(L, pt, "a note item carries at most 11 parameters");
+                }
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+        }
         break;
+    }
     case AUD_IT_CC:
         it->a = u8f(L, t, 3);
         it->b = u8f(L, t, 4);
@@ -883,6 +986,49 @@ static int l_stop(lua_State *L)
     return push_tick(L, audio_stop(ch, &o));
 }
 
+// audio.mute(ch, muted [, delay]): a flag apart from the volume; the timeline keeps running
+static int l_mute(lua_State *L)
+{
+    LIVE();
+    int ch = check_ch(L, 1);
+    luaL_checkany(L, 2);
+    return push_rc(L, audio_mute(ch, lua_toboolean(L, 2), opt_ms(L, 3)));
+}
+
+// audio.level(ch, 0..1 [, delay]): the channel's level as a slider shows it; the gain is its square
+static int l_level(lua_State *L)
+{
+    LIVE();
+    int ch = check_ch(L, 1);
+    return push_rc(L, audio_level(ch, (float)luaL_checknumber(L, 2), opt_ms(L, 3)));
+}
+
+// audio.configure{channels = {{channel=0, <audio.synth fields>}, ...}}: new instruments for
+// several channels at once; their notes fade out over 2 ms, the clock runs on.
+static int l_configure(lua_State *L)
+{
+    LIVE();
+    luaL_checktype(L, 1, LUA_TTABLE);
+    lua_getfield(L, 1, "channels");
+    luaL_checktype(L, -1, LUA_TTABLE);
+    int list = lua_gettop(L);
+    lua_Integer n = luaL_len(L, list);
+    luaL_argcheck(L, n >= 1 && n <= AUD_CHANNELS, 1, "1 to 16 channels");
+    uint8_t chans[AUD_CHANNELS];
+    audio_synth_t *syn = lua_newuserdatauv(L, (size_t)n * sizeof(audio_synth_t), 0);
+    lh_charge_steps(L, (unsigned)n * ITEM_STEPS);
+    for (lua_Integer i = 1; i <= n; i++) {
+        lua_geti(L, list, i);
+        luaL_argcheck(L, lua_istable(L, -1), 1, "channels is a list of tables");
+        lua_getfield(L, -1, "channel");
+        chans[i - 1] = (uint8_t)check_ch(L, lua_gettop(L));
+        lua_pop(L, 1);
+        read_synth(L, lua_gettop(L), &syn[i - 1]);
+        lua_pop(L, 1);
+    }
+    return push_rc(L, audio_configure(chans, syn, (int)n));
+}
+
 // ---------------------------------------------------------------------------
 // Stats
 
@@ -909,7 +1055,7 @@ static int l_stats(lua_State *L)
     lh_need_perm(L, LUA_PERM_AUDIO, "audio");
     audio_stats_t st;
     audio_stats(&st);
-    lua_createtable(L, 0, 20);
+    lua_createtable(L, 0, 26);
 #define SETI(k, v) (lua_pushinteger(L, (lua_Integer)(v)), lua_setfield(L, -2, k))
     lua_pushnumber(L, st.cpu);
     lua_setfield(L, -2, "cpu");
@@ -928,6 +1074,10 @@ static int l_stats(lua_State *L)
     SETI("tl_rejected", st.tl_rejected);
     SETI("tl_late", st.tl_late);
     SETI("tl_free", st.tl_free);
+    SETI("timeline_free", st.tl_free);
+    SETI("timeline_size", st.timeline_size);
+    SETI("voices_stolen", st.voices_stolen);
+    SETI("echo_dropped", st.echo_dropped);
     SETI("clipped", st.clipped);
     SETI("latency", st.latency_frames);
 #undef SETI
@@ -935,6 +1085,8 @@ static int l_stats(lua_State *L)
     lua_setfield(L, -2, "running");
     lua_pushboolean(L, st.dac_awake);
     lua_setfield(L, -2, "dac_awake");
+    lua_pushboolean(L, st.transport_running);
+    lua_setfield(L, -2, "transport_running");
     luaL_setmetatable(L, STATS_META);
     return 1;
 }
@@ -954,7 +1106,8 @@ void lh_open_audio(lua_State *L)
         {"map_cc", l_map_cc}, {"pressure_target", l_pressure_target}, {"mpe", l_mpe}, {"song", l_song},
         {"transport", l_transport}, {"transport_stop", l_transport_stop}, {"grid", l_grid},
         {"clock", l_clock}, {"heard", l_heard}, {"insert", l_insert}, {"update", l_update},
-        {"delete", l_delete}, {"stop", l_stop}, {"stats", l_stats}, {NULL, NULL}};
+        {"delete", l_delete}, {"stop", l_stop}, {"mute", l_mute}, {"level", l_level}, {"configure", l_configure},
+        {"stats", l_stats}, {NULL, NULL}};
     luaL_newmetatable(L, SONG_META);
     luaL_newlib(L, song_methods);
     lua_setfield(L, -2, "__index");

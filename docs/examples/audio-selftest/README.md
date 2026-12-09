@@ -10,8 +10,12 @@ engine makes, with its own figures on screen.
 
 Rows: a 440 Hz tone, the five waveforms, the five noises
 (white, pink, brown, metallic, digital), a 5-note strummed chord on a synth
-capped at 3 voices followed by a mono legato line, a 16-voice chord (the CPU figure for
-acceptance A1/A2), the sample kit, the demo song looped, a 120 BPM click track
+capped at 3 voices followed by a mono legato line, a 24-voice chord (the CPU figure for
+acceptance A1/A2; the stats line also shows voices stolen), FM (a whole ratio, 1.05 and a
+swept depth), a tilt-filter sweep from low-pass through bypass to high-pass, a 200 Hz
+tremolo and vibrato at 0 and 180 degrees, the bit crusher at 16, 12, 8 and 4 bits, timeline
+items with an arpeggio, a slide and echo repeats, channel mute and level on the click
+channel, a transport freeze and resume, an atomic patch switch of three channels, the sample kit, the demo song looped, a 120 BPM click track
 streamed onto channel 9's timeline two bars ahead while every tick churns
 the heap so the garbage collector keeps running (A5), a flood of 1,000 events in one callback (A6), a
 per-note filter sweep on one of two notes (A14), all off, and the output

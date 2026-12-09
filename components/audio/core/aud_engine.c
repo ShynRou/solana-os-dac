@@ -26,7 +26,7 @@ static const param_def_t s_params[AUD_P_COUNT] = {
     [AUD_P_DECAY] = {"decay", 80, 0, 60000, 1, 1},
     [AUD_P_SUSTAIN] = {"sustain", Q(0.8), 0, Q(1), 0, 0},
     [AUD_P_RELEASE] = {"release", 150, 0, 60000, 1, 1},
-    [AUD_P_VIB_RATE] = {"vibrato_rate", Q(5), Q(0.1), Q(20), 1, 0},
+    [AUD_P_VIB_RATE] = {"vibrato_rate", Q(5), Q(0.1), Q(500), 1, 0},
     [AUD_P_VIB_DEPTH] = {"vibrato_depth", 0, 0, Q(12), 0, 0},
     [AUD_P_VIB_DELAY] = {"vibrato_delay", 0, 0, 10000, 1, 1},
     [AUD_P_TREM] = {"tremolo_depth", 0, 0, Q(1), 0, 0},
@@ -34,7 +34,64 @@ static const param_def_t s_params[AUD_P_COUNT] = {
     [AUD_P_DETUNE] = {"detune", 0, Q(-100), Q(100), 0, 0},
     [AUD_P_FENV] = {"filter_env", 0, Q(-1), Q(1), 0, 0},
     [AUD_P_PORTA] = {"portamento", 0, 0, 10000, 0, 1},
+    [AUD_P_FM_RATIO] = {"fm_ratio", Q(2), Q(1.05), Q(10), 0, 0},
+    [AUD_P_FM_DEPTH] = {"fm_depth", 0, 0, Q(1), 0, 0},
+    [AUD_P_TILT] = {"tilt", 0, Q(-1), Q(1), 0, 0},
+    [AUD_P_LFO_PHASE] = {"lfo_phase", 0, 0, Q(360), 0, 0},
+    [AUD_P_BITS] = {"bits", 16, 4, 16, 0, 1},
+    [AUD_P_ECHO] = {"echo", 0, 0, AUD_ECHO_MAX, 0, 1},
 };
+
+_Static_assert(AUD_P_COUNT <= 32, "parameter sets are 32-bit masks");
+
+// Item parameters travel as 16 bits scaled over the parameter's range:
+// exact for whole-unit ranges under 65536 (bits, echo, ms up to 60 s needs
+// about a millisecond), within 2 Q16 units for the rest.
+static uint16_t pack_param(int p, int32_t v)
+{
+    const param_def_t *d = &s_params[p];
+    int64_t span = (int64_t)d->max - d->min;
+    int64_t x = (int64_t)aud_clampi(v, d->min, d->max) - d->min;
+    return (uint16_t)((x * 65535 + span / 2) / span);
+}
+
+static int32_t unpack_param(int p, uint16_t w)
+{
+    const param_def_t *d = &s_params[p];
+    int64_t span = (int64_t)d->max - d->min;
+    return (int32_t)(d->min + (w * span + 32767) / 65535);
+}
+
+bool aud_item_set_param(aud_item_t *it, int p, int32_t v)
+{
+    if (p < 0 || p >= AUD_P_COUNT) {
+        return false;
+    }
+    uint32_t bit = 1u << p;
+    uint32_t below = it->pmask & (bit - 1);
+    int idx = __builtin_popcount(below);
+    if (!(it->pmask & bit)) {
+        int n = __builtin_popcount(it->pmask);
+        if (n >= AUD_ITEM_PARAMS) {
+            return false;
+        }
+        for (int i = n; i > idx; i--) {
+            it->pv[i] = it->pv[i - 1];
+        }
+        it->pmask |= bit;
+    }
+    it->pv[idx] = pack_param(p, v);
+    return true;
+}
+
+bool aud_item_get_param(const aud_item_t *it, int p, int32_t *v)
+{
+    if (p < 0 || p >= AUD_P_COUNT || !(it->pmask & (1u << p))) {
+        return false;
+    }
+    *v = unpack_param(p, it->pv[__builtin_popcount(it->pmask & ((1u << p) - 1))]);
+    return true;
+}
 
 const char *aud_param_name(int p)
 {
@@ -133,6 +190,7 @@ static void publish(aud_engine_t *e)
     atomic_store_explicit(&e->pub_ppqn, e->ppqn, memory_order_relaxed);
     atomic_store_explicit(&e->pub_beats, e->beats, memory_order_relaxed);
     atomic_store_explicit(&e->pub_tl_free, e->tl_free, memory_order_relaxed);
+    atomic_store_explicit(&e->pub_running, e->running, memory_order_relaxed);
     atomic_store_explicit(&e->pub_blocks, e->blocks, memory_order_release);
 }
 
@@ -158,6 +216,11 @@ void aud_reset(aud_engine_t *e)
     e->serial = 0;
     e->nmap_defs = e->nbanks = e->nsongs = 0;
     memset(e->last_apply, 0, sizeof(e->last_apply));
+    for (int ch = 0; ch < AUD_CHANNELS; ch++) {
+        e->cfg_slot[ch] = -1;
+    }
+    memset(e->defers, 0, sizeof(e->defers));
+    e->running = true;
     for (int i = 0; i < AUD_HANDLES; i++) {
         atomic_store(&e->handles[i], 0);
         e->handle_used[i] = 0;
@@ -199,6 +262,8 @@ void aud_reset(aud_engine_t *e)
     atomic_store(&e->c_late, 0);
     atomic_store(&e->c_voices, 0);
     atomic_store(&e->c_clipped, 0);
+    atomic_store(&e->c_stolen, 0);
+    atomic_store(&e->c_echo_drop, 0);
     publish(e);
 }
 
@@ -245,6 +310,10 @@ void aud_stats(const aud_engine_t *e, aud_stats_t *o)
     o->tl_free = atomic_load(&e->pub_tl_free);
     o->voices_active = atomic_load(&e->c_voices);
     o->clipped = atomic_load(&e->c_clipped);
+    o->voices_stolen = atomic_load(&e->c_stolen);
+    o->echo_dropped = atomic_load(&e->c_echo_drop);
+    o->timeline_size = AUD_TL_NODES;
+    o->running = atomic_load(&e->pub_running);
     o->pool_used = (uint32_t)e->pool_used;
     o->pool_free = (uint32_t)(e->pool_size - e->pool_used);
     o->rate = e->rate;
@@ -309,14 +378,15 @@ static void patch_sanitize(aud_patch_t *p)
     if (p->wave >= AUD_WAVE_COUNT) {
         p->wave = AUD_WAVE_SINE;
     }
-    p->filter = p->filter ? 1 : 0;
+    p->filter = p->filter > AUD_FILTER_TILT ? AUD_FILTER_LP : p->filter;
     p->lfo_targets &= 7;
     if (p->noise >= AUD_NOISE_COUNT) {
         p->noise = AUD_NOISE_WHITE;
     }
     p->voices = (uint8_t)aud_clampi(p->voices, 0, AUD_VOICES);
     p->legato = p->legato ? 1 : 0;
-    p->reserved[0] = p->reserved[1] = 0;
+    p->reserve = (uint8_t)aud_clampi(p->reserve, 0, AUD_VOICES);
+    p->reserved = 0;
     for (int i = 0; i < AUD_P_COUNT; i++) {
         p->p[i] = aud_param_clamp(i, p->p[i]);
     }
@@ -497,7 +567,16 @@ bool aud_assign(aud_engine_t *e, int ch, int handle)
     if (!CH_OK(ch) || handle < 0 || handle >= AUD_HANDLES) {
         return false;
     }
-    return post(e, EV_ASSIGN, ch, 0, 0, 0, handle, 0);
+    if (!post(e, EV_ASSIGN, ch, 0, 0, 0, handle, 0)) {
+        return false;
+    }
+    int old = e->cfg_slot[ch];
+    if (old >= 0) {
+        e->cold->patch_retired[old] = atomic_load(&e->pub_blocks);
+        e->cold->patch_used[old] = SLOT_RETIRED;
+        e->cfg_slot[ch] = -1;
+    }
+    return true;
 }
 
 uint32_t aud_note_on(aud_engine_t *e, int ch, int note, int vel, uint32_t delay, const aud_pv_t *bundle, int n)
@@ -623,6 +702,79 @@ bool aud_mpe(aud_engine_t *e, int first, int last)
 bool aud_all_off(aud_engine_t *e, bool kill)
 {
     return post(e, EV_ALL_OFF, 0, kill, 0, 0, 0, 0);
+}
+
+int aud_configure(aud_engine_t *e, const uint8_t *chans, const aud_patch_t *patches, int n)
+{
+    aud_cold_t *cold = e->cold;
+    if (!chans || !patches || n < 1 || n > AUD_CHANNELS) {
+        return AUD_ERR_ARG;
+    }
+    for (int i = 0; i < n; i++) {
+        if (chans[i] >= AUD_CHANNELS) {
+            return AUD_ERR_ARG;
+        }
+        for (int j = 0; j < i; j++) {
+            if (chans[j] == chans[i]) {
+                return AUD_ERR_ARG;
+            }
+        }
+    }
+    int b = -1;
+    for (int i = 0; i < AUD_CFGS && b < 0; i++) {
+        if (!atomic_load_explicit(&cold->cfg_busy[i], memory_order_acquire)) {
+            b = i;
+        }
+    }
+    if (b < 0) {
+        return AUD_ERR_FULL;
+    }
+    aud_cfg_t *g = &cold->cfg[b];
+    g->n = (uint8_t)n;
+    for (int i = 0; i < n; i++) {
+        int s = patch_slot(e);
+        if (s < 0) {
+            for (int j = 0; j < i; j++) {
+                cold->patch_used[g->slot[j]] = SLOT_FREE;
+            }
+            return AUD_ERR_FULL;
+        }
+        g->ch[i] = chans[i];
+        g->slot[i] = (uint8_t)s;
+        cold->patches[s] = patches[i];
+        patch_sanitize(&cold->patches[s]);
+    }
+    aud_cmd_t c = { .type = CMD_CONFIGURE, .block = (uint8_t)b };
+    atomic_store_explicit(&cold->cfg_busy[b], 1, memory_order_release);
+    if (!aud_post_cmd(e, &c)) {
+        atomic_store(&cold->cfg_busy[b], 0);
+        for (int j = 0; j < n; j++) {
+            cold->patch_used[g->slot[j]] = SLOT_FREE;
+        }
+        return AUD_ERR_FULL;
+    }
+    // The old slots are read by note starts until the mixer applies this at the
+    // start of its next block: free them two blocks on, as aud_patch_set does.
+    uint32_t blocks = atomic_load(&e->pub_blocks);
+    for (int i = 0; i < n; i++) {
+        int old = e->cfg_slot[chans[i]];
+        if (old >= 0) {
+            cold->patch_retired[old] = blocks;
+            cold->patch_used[old] = SLOT_RETIRED;
+        }
+        e->cfg_slot[chans[i]] = g->slot[i];
+    }
+    return AUD_OK;
+}
+
+bool aud_mute(aud_engine_t *e, int ch, bool muted, uint32_t delay)
+{
+    return CH_OK(ch) && post(e, EV_MUTE, ch, muted ? 1 : 0, 0, 0, 0, delay);
+}
+
+bool aud_level(aud_engine_t *e, int ch, int32_t level, uint32_t delay)
+{
+    return CH_OK(ch) && post(e, EV_LEVEL, ch, 0, 0, 0, aud_clampi(level, 0, AUD_ONE), delay);
 }
 
 bool aud_midi(aud_engine_t *e, uint8_t status, uint8_t d1, uint8_t d2, uint32_t delay)
@@ -833,6 +985,9 @@ static uint32_t samples_to_tick(const aud_engine_t *e, uint32_t tick)
 static void advance(aud_engine_t *e, int n)
 {
     e->samples += (uint32_t)n;
+    if (!e->running) {
+        return;                             // frozen: the clock stands still
+    }
     e->tick_pos += (uint32_t)n << 16;
     while (e->tick_pos >= e->spt) {
         e->tick_pos -= e->spt;
@@ -864,7 +1019,7 @@ void aud_render(aud_engine_t *e, int16_t *out, int frames)
                 n = (int)d;
             }
         }
-        uint32_t nt = aud_tl_next(e);
+        uint32_t nt = e->running ? aud_tl_next(e) : UINT32_MAX;
         if (nt != UINT32_MAX) {
             uint32_t d = samples_to_tick(e, nt);
             if (d < (uint32_t)n) {
@@ -875,6 +1030,7 @@ void aud_render(aud_engine_t *e, int16_t *out, int frames)
             n = 1;          // due work was handled; never stall
         }
         e->render_pos = pos;
+        aud_chan_gain_advance(e, n);
         for (int i = 0; i < AUD_VOICES; i++) {
             if (e->voices[i].env != ENV_OFF) {
                 aud_voice_render(e, &e->voices[i], n);
@@ -889,7 +1045,11 @@ void aud_render(aud_engine_t *e, int16_t *out, int frames)
         active += e->voices[i].env != ENV_OFF;
     }
     atomic_store_explicit(&e->c_voices, active, memory_order_relaxed);
-    bool busy = active || e->npending || e->ncmd || e->seq.playing || e->tl_free < AUD_TL_NODES;
+    bool deferred = false;
+    for (int i = 0; i < AUD_DEFERS; i++) {
+        deferred |= e->defers[i].used != 0;
+    }
+    bool busy = active || e->npending || e->ncmd || e->seq.playing || e->tl_free < AUD_TL_NODES || deferred;
     e->idle = busy ? 0 : e->idle + (uint32_t)frames;
     e->blocks++;
     publish(e);

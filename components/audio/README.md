@@ -59,9 +59,11 @@ audio.note_on ... -> producer rings -> aud_render(256 frames) -> int16 -> 6 x 25
 
 - **Lazy start.** The first app call allocates the engine and starts the
   output and the task; `audio_release()` stops and frees everything.
-- **Memory.** Hot state (voices, channels, rings, mix buffers) in internal
-  RAM: 22.6 KB on the badge (`aud_engine_size()`). Timelines, staging, banks,
-  patches and songs (78 KB, `aud_cold_size()`) and the sample pool in PSRAM.
+- **Memory.** Hot state (24 voices, channels, rings, mix buffers and the
+  timeline node pool) in internal RAM: 78.8 KB (`aud_engine_size()`), of which
+  the pool is 1,024 nodes x 48 bytes = 48 KB (`CONFIG_SOLANA_AUDIO_TIMELINE_NODES`;
+  512 nodes make it 55 KB). Staging, banks, patches and songs (84 KB,
+  `aud_cold_size()`) and the sample pool in PSRAM.
   The pool is `CONFIG_SOLANA_AUDIO_POOL_KB` (1 MB), never so much that free
   PSRAM drops under `CONFIG_SOLANA_AUDIO_RESERVE_KB` (512 KB): option 1 of the
   spec's memory risk. Plus a 4 KB task stack, a 1 KB block buffer and the
@@ -95,6 +97,44 @@ fade count, so a burst in one block keeps the cap. `voices = 1` is mono and
 `legato` keeps the envelope (the same path as CC 126 and CC 68).
 `audio_chord()` is a loop of `aud_note_on` with a delay step.
 
+## Synthesis, voices and timelines
+
+- **FM** (`aud_voice.c`, `osc`): a sine modulator with its own phase, at
+  `fm_ratio` times the carrier's step, adds up to +-1 cycle (`fm_depth` 1) to the
+  carrier's phase. One loop per waveform with FM and one without; depth 0 takes the
+  one without, so it costs nothing.
+- **Tilt filter**: `patch.filter = AUD_FILTER_TILT` runs the same Chamberlin
+  state-variable filter and crossfades its low-pass (tilt < 0) or high-pass
+  (tilt > 0) output into the dry signal by |tilt|, weight ramped across the
+  segment. At tilt 0 the filter is skipped and the signal is untouched.
+- **LFO**: the LFO phase advances per sample; pitch is a per-sample step
+  (`2^x` as a cubic series, 0.4 % at 12 semitones, 0.002 % at 2.6) and
+  tremolo a per-sample gain. Cutoff modulation stays per 64-frame segment. The
+  phase is set from `lfo_phase` on a note's first segment.
+- **Bit crusher**: round to 4, 8 or 12 bits after the filter and before the
+  envelope gains.
+- **Timeline items** are 48 bytes: tick, kind, note list (4), velocity, length,
+  step, and a 32-bit mask with up to 11 parameters packed as 16 bits each over
+  the parameter's range. Whole-number ranges (bits, echo, ms to 60 s) are exact;
+  the rest are within 2 Q16 units. The node pool lives in the engine block.
+- **Chords, arpeggios, slides, echo** are expanded by the mixer from one node.
+  Echo repeats, arpeggio steps and slide steps wait in a 32-entry table
+  (`AUD_DEFERS`, about 2 KB) keyed by tick, so they follow tempo changes and a
+  frozen transport; a full table drops the repeat and counts `echo_dropped`.
+- **Voice stealing** (`pick_victim`): fading voices, echo repeats, the channel's
+  own, other channels above their `reserve`, then anything; `voices_stolen` counts
+  them.
+- **Transport**: `aud_transport_run(false)` stops advancing `clock` and
+  `tick_pos`, releases the voices the timelines started and lets queued edits apply
+  at once; `aud_transport_stop` is the playhead reset. A tempo change rescales
+  the fraction of the current tick, so the clock never jumps.
+- **Channel gain**: `mute` and `level` (squared) move the channel's gain
+  linearly over 5 ms; voices ramp to it within the segment like any other gain.
+- **`aud_configure`** stages up to 16 patches in fresh slots and posts one
+  command; the mixer kills the channels' voices (2 ms), resets their controllers
+  and points them at the new slots in one step. Old slots are recycled two
+  blocks later, as for `aud_patch_set`.
+
 ## The DAC
 
 `port/dac_tlv320.c`. No MCLK is wired: the DAC's PLL runs from BCLK
@@ -121,16 +161,22 @@ MCLK not connected. Headphones only (the speaker needs 5 V).
 
 ## Tests
 
-- `host/`: `make test` runs 32 tests (2,989 checks) under ASan and UBSan:
+- `host/`: `make test` runs 49 tests (3,153 checks) under ASan and UBSan:
   acceptance A5 to A8 and A13 to A28 on the core, the noise types and the
-  per-synth voice cap, mono and legato, golden render hashes (`scripts/noise.txt`
-  covers the noises and polyphony), and a
-  CPU figure for the host. `make fixtures` regenerates the WAV fixtures (ffmpeg).
+  per-synth voice cap, mono and legato; FM, the tilt filter, the fast LFO and its
+  start phase, the bit crusher, minimum ramps, echo, voice reserves and steal
+  order, chords, arpeggios and slides, items carrying parameters, live edit
+  latency, mute and level, transport freeze, reset and continuous tempo, atomic
+  reconfiguration and pulse width; golden render hashes (`scripts/noise.txt`
+  covers the noises and polyphony, `fm.txt`, `tilt.txt`, `crush.txt` and `lfo.txt`
+  the new synthesis); `make bench` prints the cost per voice and the memory
+  figures without the sanitizers. `make fixtures` regenerates the WAV fixtures (ffmpeg).
 - `main/lua/tests/t-audio`, `t-audio-noperm`: the Lua surface and the
   permission error (A11). Both pass in the emulator.
-- `docs/examples/audio-selftest`: the self-test app (tones, waveforms, 16
+- `docs/examples/audio-selftest`: the self-test app (tones, waveforms, 24
   voices, sample kit, demo song, click track, event flood, per-note sweep,
-  format switch) with the stats on screen and every 5 s on the console.
+  format switch, FM, tilt, fast LFO, crusher, echo, arpeggio and slide, mute and
+  level, transport freeze, patch switch) with the stats on screen and every 5 s on the console.
 - `docs/examples/audio-drumpad`, `docs/examples/audio-song`: examples.
 
 ## Still to check on a badge
@@ -146,6 +192,11 @@ hardware:
 - A1, A2 (CPU and underruns with Wi-Fi and the display busy), A3 (no DAC), A4
   (50 launches, free PSRAM back to its start), A9 (headphone plug), A10
   (Settings across a reboot).
-- Internal RAM: the engine is 22.6 KB plus stack, block and DMA (about 34 KB),
-  over the spec's 24 KB estimate. The channel layer (4.7 KB) could move to
-  PSRAM if SRAM is short.
+- Internal RAM: the engine is 78.8 KB plus stack, block and DMA (about 90 KB):
+  48 KB of it is the timeline node pool (`CONFIG_SOLANA_AUDIO_TIMELINE_NODES`),
+  3.6 KB the extra voices. The spec's earlier estimate was 24 KB. Lower the node
+  count if SRAM is short; the channel layer (5 KB) could move to PSRAM.
+- CPU with 24 voices at full load (FM, tilt, 200 Hz vibrato, tremolo, crusher):
+  the host bench measures 1.26x the cost of a low-pass saw with vibrato per voice
+  (1.5x the old build's per voice; a plain voice is 1.2x the old one: the
+  per-sample vibrato); see the PR for the scaled estimate. `audio.stats().cpu` on a badge is the real figure.

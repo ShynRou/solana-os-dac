@@ -163,7 +163,7 @@ HOME always returns to the launcher. The screen below the status bar is
 | HTTP | 60 requests a minute per badge, ≤ 2 KB sent, ≤ about 3.5 KB of answer, 6 s to answer |
 | RPC | 30 calls a minute per badge (6 of them `sendTransaction`), ≤ 2 KB of params, ≤ about 3.5 KB of answer, 6 s to answer |
 | WebSocket | one at a time, 20 opens a minute per badge, ≤ 4 KB per message either way, 8 waiting to go |
-| Audio | with the `audio` permission and a DAC: 16 voices, 256 events in flight, a 1 MB sample pool in PSRAM outside the Lua heap, sample loads cost 500 instructions plus 1 per 4 bytes (see `audio`) |
+| Audio | with the `audio` permission and a DAC: 24 voices, 256 events in flight, a 1 MB sample pool in PSRAM outside the Lua heap, sample loads cost 500 instructions plus 1 per 4 bytes (see `audio`) |
 | Crypto | of a callback's 200 000 instructions: a signature check takes 40 000, an on-curve test 5 000, a program-derived address 10 000 (see `crypto` and `solana`) |
 | Background | a service (`background`, 2.3.0): 1 MB of heap, 100 000 instructions per callback and 2 000 000 a minute, a tick a second, 3 services on a badge at once (see "`service`") |
 | Inventory | `profile.items` / `profile.pages` (`inventory`, 2.3.0): up to 10 entries a call (fewer when long: an answer fits 4 KB), 30 calls a minute per badge for the two together |
@@ -1102,6 +1102,9 @@ audio.midi(0x90, 60, 100, 0)           -- a raw message: status, data 1, data 2,
 audio.all_off(kill)                    -- release every voice (kill: 2 ms fade)
 audio.volume(0.8)                      -- the app's volume 0..1, under the Settings volume
 audio.program(bank_msb, program, handle)   -- what a song's program changes select
+audio.mute(0, true)                    -- a flag apart from the volume: the timeline keeps running
+audio.level(0, 0.8)                    -- channel level 0..1 (the gain is its square), smoothed over 5 ms
+audio.configure{channels = {{channel = 0, wave = "saw"}, {channel = 1, wave = "square"}}}   -- see below
 audio.reset()                          -- forget everything made, stop; audio.init may then change the format
 print(audio.stats())                   -- cpu 3.1% (peak 4.0%), underruns 0, dropped 0, voices 2, pool 98/1024 KB
 ```
@@ -1122,13 +1125,13 @@ hats and cymbals) and `digital` (a 93-step looped LFSR, the 8-bit consoles'
 `"metallic"`, `"digital"`) is shorthand. NRPN 1/10 picks the noise for a
 channel's next notes (0 white to 4 digital).
 
-A channel plays as many notes as there are voices (16 in all). `voices = N`
+A channel plays as many notes as there are voices (24 in all). `voices = N`
 on a synth caps it at N notes at a time: a new note past the cap takes over the
 channel's oldest note (a 2 ms fade, no click). `voices = 1` (or `mono = true`)
 is monophonic: a new note replaces the last; add `legato = true` to keep the
 envelope running and only change the pitch (with portamento, CC 65, it
 glides). CC 126/127 and CC 68 do the same per channel. `audio.chord(ch,
-notes, vel, delay, strum)` starts up to 16 notes in one call, each `strum` ms
+notes, vel, delay, strum)` starts up to 24 notes in one call, each `strum` ms
 after the one before, and returns their handles (`false` for a note that could
 not start); `audio.note_off` takes that table.
 
@@ -1150,7 +1153,43 @@ synth's value, the channel's (CC, RPN, NRPN, `audio.param`) and the note's
 smoothed across 2 ms. Parameter names: `volume` `pan` `cutoff` `resonance`
 `attack` `decay` `sustain` `release` `vibrato_rate` `vibrato_depth`
 `vibrato_delay` `tremolo_depth` `pulse_width` `detune` `filter_env`
-`portamento` (0..1 levels, ms for times, Hz, semitones, cents).
+`portamento` `fm_ratio` `fm_depth` `tilt` `lfo_phase` `bits` `echo` (0..1 levels,
+ms for times, Hz, semitones, cents; the last six are described below).
+
+**Waveform, FM, tilt filter, LFO, bit crusher.**
+
+- `wave = "square"` is a pulse at width 0.5. `pw` (the `pulse_width` parameter)
+  runs 0.05 to 0.95 and is ignored, without an error, on every other wave.
+- **FM**: a two-operator phase modulator. A sine at `fm_ratio` (1.05 to 10) times
+  the note's frequency modulates the phase of the voice's wave (any of sine,
+  pulse, saw, triangle); `fm_depth` 0 to 1 is how far (at 1 the phase swings
+  by a full cycle either way). `fm_depth = 0` skips the modulator altogether.
+  The ratio need not be a whole number: the modulator keeps its own phase.
+  Noise and samples ignore it. `fm = {ratio =, depth =}` in `audio.synth`; NRPN 11
+  (ratio in 1/100) and 12 (depth %).
+- **Tilt filter**: `filter = {mode = "tilt", cutoff = 0.5}` turns the
+  state-variable filter into one control: `tilt` -1 is the low-pass, 0 is
+  bypass (the dry signal itself, the filter does not run), +1 the high-pass,
+  and in between a crossfade of the dry signal and the filtered one. `tilt` is a
+  parameter like any other, so it can be set per note and swept with
+  `audio.note_ramp`. The default mode is still the resonant low-pass. NRPN 7 = 2
+  selects tilt for a channel; NRPN 13 is the tilt (8192 + percent).
+- **LFO**: `vibrato_rate` runs 0.1 to 500 Hz. Vibrato and tremolo follow it
+  sample by sample (cutoff modulation is still updated every 2 ms).
+  `vibrato_depth` reaches 12 semitones whatever the pitch-bend range (2.6
+  semitones is a 16 % change of frequency); `tremolo_depth` 0 to 1 (16 to 100 %
+  is just a number in that range). `lfo_phase` (degrees, 0 to 360; NRPN 14)
+  is where the LFO starts at each note: 0 and 180 swing opposite ways. The LFO
+  always restarts at its phase with the note, and `lfo = {phase =}` sets it
+  for a synth.
+- **Bit crusher**: `bits = 4, 8, 12 or 16` (16 is passthrough; other values
+  round up to the next of those; there is no 24-bit mode, the output is 16 bit).
+  It quantises the voice before its envelope, so a release tail is the same
+  crushed wave fading out. A synth, channel (NRPN 15) or note parameter.
+- **Envelopes**: attack and release never ramp faster than 1 ms, so a
+  rectangular envelope (attack 0, release 0) still does not click. A timeline note
+  (below) is lengthened to `attack + decay` when `sustain` is 0 and the note
+  is shorter, so its own note-off does not cut the decay.
 
 ```lua
 local n = audio.note_on(0, 60, 100, 0, {cutoff = 0.3, attack = 5, pan = -0.4})   -- ≤ 8, from sample 0
@@ -1176,7 +1215,9 @@ vibrato depth, 78 vibrato delay, 92 tremolo, 94 detune, 120 all sound off, 121
 reset, 123 all notes off. NRPN (MSB 1), LSB: 0 wave, 1 pulse width %, 2 filter
 envelope %, 3 key tracking %, 4 vibrato rate (1/100 Hz), 5 LFO targets, 6
 sustain %, 7 filter on, 8 sample loop on, 9 sample fine tune (8192 + cents),
-10 noise (0 white, 1 pink, 2 brown, 3 metallic, 4 digital);
+10 noise (0 white, 1 pink, 2 brown, 3 metallic, 4 digital), 11 FM ratio (1/100),
+12 FM depth %, 13 tilt (8192 + %), 14 LFO phase (degrees), 15 bits, 16 echo (ticks),
+17 vibrato rate (1/10 Hz, up to 500 Hz);
 `audio.nrpn` takes values to 16383. RPN 0 bend range, 1 fine and 2 coarse
 tuning.
 
@@ -1213,23 +1254,69 @@ audio.delete(0, at, at + g.bar, {quant = "beat"})
 audio.stop{channel = 0, quant = "bar"} -- clear a timeline and release its notes
 audio.stop{channel = "all", kill = true}   -- everything: timelines, the song, delayed events
 audio.transport_stop()                 -- clock back to 0, every timeline cleared
+audio.transport{run = false}           -- freeze the clock and timelines, release their notes; {run = true} resumes
+audio.transport{reset = true}          -- the playhead to 0 (what transport_stop does), frozen or not
+audio.transport{bpm = 150, quant = "now"}   -- tempo change at once (within a block), the clock stays continuous
 ```
 
-`quant` is a tick count or `"now"`, `"beat"`, `"bar"`; an edit applies at the
-first boundary after the mixer's lock point (one block ahead) and at or after
-`at`. A note that began inside an updated range is released at the boundary; one
-that began before it plays on (`trim = true` releases it). Timelines hold 2,048
-items in all and an edit at most 256: an edit that doesn't fit is refused whole.
+**Note items.** A note item is one timeline node and carries the whole note:
+
+```lua
+{480, "note", 60, 100, 240, params = {cutoff = 0.4, pan = -0.3, fm_depth = 0.2, echo = 120}}
+{480, "note", {60, 64, 67}, 100, 480}                          -- a chord: three voices at once
+{480, "note", {60, 64, 67}, 100, 480, mode = "arp", step = 120}   -- one note per 120 ticks, cycling, until the length is up
+{480, "note", {60, 72}, 100, 480, mode = "slide", step = 240}     -- one voice gliding through the notes
+```
+
+`params` is up to 11 parameters (by name) that apply from the note's first
+sample, on top of the synth and the channel; more than 11 are refused. A note
+list holds up to 4 notes. The engine expands chords, arpeggio steps and slide
+glides itself, in ticks, so they follow a tempo change and cost no more
+timeline nodes. A chord on a monophonic channel (`voices = 1`) is played as an arpeggio. An arpeggio
+step defaults to the note's length divided by the number of notes. Deleting or updating the item's range also ends
+its arpeggio or slide.
+
+**Echo.** `echo = N` (ticks, 0 off; a note-item parameter, or a synth's or channel's
+for every note it plays) makes the engine play exactly one repeat of a timeline note
+N ticks after it, with the same notes, velocity and parameters and no decay. The
+repeat takes no timeline node and is not echoed again. Repeats are the first voices
+given up when the voices run out. Immediate `note_on` calls do not echo.
+
+**Reconfiguring channels.** `audio.configure{channels = {{channel = 0, ...synth
+fields...}, ...}}` swaps the instrument of several channels in one step at the start of
+the next block: those channels' sounding notes fade out over 2 ms, their controllers
+are reset, their pending repeats and arpeggio steps are dropped, and the clock runs on
+(timeline items already queued stay and play with the new instrument). It does not
+leak handles, so it can be called as often as patches change; a later `audio.assign`
+on a channel replaces its configured instrument.
+
+**Voices and reserves.** `reserve = N` on a synth keeps N voices of its channel
+from being taken by other channels. When all 24 voices are busy a new note takes, in
+order: a voice already fading out, an echo repeat, a voice of its own channel (the
+quietest releasing one, else the oldest), a voice of another channel that holds more than
+its reserve, anything. `audio.stats().voices_stolen` counts these.
+
+`quant` is a tick count or `"now"`, `"tick"`, `"beat"`, `"bar"`; an edit applies at the
+first boundary after the mixer's lock point (one block ahead, 8 ms at 32 kHz) and at or after
+`at`. `"now"` and `"tick"` edits are cheap and atomic, so a screen can keep a note a
+few ticks ahead of the playhead in step with the user's edits; the output buffer is
+48 ms, so nothing needs to be instant (a held key's sound can use `note_on`, which
+plays at the next block, and does not touch the timeline). While the transport is frozen,
+edits apply at once. A note that began inside an updated range is released at the boundary; one
+that began before it plays on (`trim = true` releases it). Timelines hold 1,024
+items in all (`stats().timeline_size`; 48 bytes each, a build option) and an edit at most 256: an edit that doesn't fit is refused whole.
 For tight rhythm, keep one or two bars queued from `on_tick`.
 
 `audio.stats()` (always allowed with the permission): `cpu`, `peak_cpu` (% of
 the core the mixer used), `underruns`, `dropped_events`, `voices_active`,
 `pool_used`, `pool_free`, `rate`, `channels`, `stale`, `ignored`,
-`ramps_dropped`, `tl_rejected`, `tl_late`, `tl_free`, `clipped`, `latency`
-(frames), `running`, `dac_awake`. `tostring()` gives the one-line summary.
+`ramps_dropped`, `tl_rejected`, `tl_late`, `tl_free` (also `timeline_free`),
+`timeline_size`, `voices_stolen`, `echo_dropped` (repeats and arpeggio steps
+the engine had no room to schedule), `clipped`, `latency` (frames),
+`running`, `transport_running`, `dac_awake`. `tostring()` gives the one-line summary.
 
-Limits: 16 voices (a new note takes a free voice, else the quietest releasing
-one, else the oldest), 256 immediate events in flight (more are dropped and
+Limits: 24 voices (a new note takes a free voice, else steals as described under
+"Voices and reserves"), 256 immediate events in flight (more are dropped and
 counted), 63 synths and banks, 32 samples per bank, 4 songs, the 1 MB pool.
 Waveforms are not band-limited: high saw and pulse notes alias. The Settings
 volume and mute apply on top of `audio.volume`. The DAC sleeps after 10 s of

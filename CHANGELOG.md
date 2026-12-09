@@ -8,6 +8,19 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio engine features** (`components/audio`, `docs/LUA_API.md` "audio"): two-operator FM
+  (`fm_ratio` 1.05 to 10, `fm_depth`), a tilt filter (`tilt` -1 to 1, low-pass to bypass to
+  high-pass, an exact bypass at 0), a per-sample LFO to 500 Hz with a start phase
+  (`lfo_phase`), a per-voice bit crusher (`bits` 4, 8, 12, 16), one echo repeat per note
+  (`echo`, ticks), 24 voices with per-channel `reserve` and same-channel-first stealing
+  (`voices_stolen`), 1 ms minimum envelope ramps and notes that outlast attack plus decay,
+  timeline note items that carry up to 11 parameters, a note list and a mode (chord,
+  `arp`, `slide`) so a step is one node (1,024 nodes of 48 bytes in internal RAM, a build
+  option; `timeline_free` and `timeline_size` in `audio.stats()`), `audio.mute` and
+  `audio.level`, `audio.transport{run=, reset=}` and tempo changes at `"now"` that keep the
+  clock continuous, one atomic `audio.configure`, `wave = "square"`, and the quant `"tick"`.
+  The golden renders of `filter.txt` and `noise.txt` changed (the 1 ms minimum attack and the
+  per-sample vibrato).
 - **Audio start-up and wake pops** (`components/audio/port/dac_tlv320.c`): the DAC and headphone drivers
   now power up muted at the floor volume, wait out the driver's power-on ramp, then soft-step up;
   sleep ramps down and mutes the drivers before powering them off. Needs a hardware listen test.

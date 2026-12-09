@@ -1,0 +1,19 @@
+# The tilt filter on a saw: low-pass, bypass, high-pass, swept through the middle within one note.
+init 32000 2
+synth 1 wave=saw filter=2 cutoff=0.5 resonance=0.3 attack=5 decay=100 sustain=0.8 release=100
+assign 0 1
+at 0
+on 0 45 100 tilt=-1
+at 300
+off 0 45
+on 0 45 100 tilt=0
+at 600
+off 0 45
+on 0 45 100 tilt=1
+at 900
+off 0 45
+on 0 52 100 tilt=-1
+nramp tilt 1 1200
+at 2200
+off 0 52
+at 2500

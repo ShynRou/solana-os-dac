@@ -1,5 +1,9 @@
 scripts/waves.txt 137cece5cae338e0
-scripts/filter.txt 3af5d2c966b9539b
+scripts/filter.txt c179c741fed15423
 scripts/params.txt 81edb262be50d647
 scripts/sampler.txt 40b82d990e085f21
-scripts/noise.txt 11ee10c12a19862b
+scripts/noise.txt 27f39bd8af41027b
+scripts/fm.txt 5331cace6fa6ab2f
+scripts/tilt.txt 99313d2ce85ae6ef
+scripts/crush.txt 8a150b6e42f68a1b
+scripts/lfo.txt 6608e1d730044a6f

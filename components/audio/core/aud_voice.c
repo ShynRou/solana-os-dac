@@ -265,7 +265,7 @@ static const aud_sample_t *pick_sample(const aud_engine_t *e, int bank, int note
 static bool voice_begin(aud_engine_t *e, aud_voice_t *v)
 {
     aud_chan_t *c = &e->chans[v->ch];
-    uint16_t m = c->handle ? atomic_load_explicit(&e->handles[c->handle], memory_order_acquire) : 0;
+    uint16_t m = aud_chan_instr(e, c);
     if (m & H_PATCH) {
         v->patch = e->cold->patches[m & 0xFF];
         v->smp = NULL;
@@ -316,6 +316,10 @@ static bool voice_begin(aud_engine_t *e, aud_voice_t *v)
         v->noise = 1;                   // the seed that lands on the 93-step loop
     }
     v->lp = v->bp = 0;
+    v->tilt_prev = 0;
+    v->fm_phase = 0;
+    v->fm_dev = 0;
+    v->fm_ratio = AUD_ONE;
     v->age = 0;
     v->env = ENV_ATTACK;
     v->rate = env_rate(e, aud_eff(e, v, AUD_P_ATTACK), AUD_MIN_ATTACK_MS);
@@ -346,10 +350,60 @@ static void set_identity(aud_voice_t *v, int ch, int note, int vel, uint32_t ser
     v->vel = (uint8_t)vel;
     v->serial = serial;
     v->sustained = v->sostenuto = 0;
-    v->from_tl = v->song = v->end_armed = 0;
+    v->from_tl = v->song = v->end_armed = v->echo = 0;
     v->note_set = 0;
     v->bend_note = 0;
     v->pressure = 0;
+}
+
+// Who gives up a voice when none is free. Best victim first:
+//   0 a voice already fading out
+//   1 an echo repeat that is releasing (quietest), 2 any echo repeat (oldest)
+//   3 this channel's releasing voice (quietest), 4 this channel's oldest
+//   5, 6 the same on other channels that hold more than their reserve
+//   7 anything else (the reserves don't add up: the oldest)
+// Stealing inside the channel first keeps one channel's burst from punching
+// a hole in another's held notes.
+static aud_voice_t *pick_victim(aud_engine_t *e, int ch)
+{
+    uint8_t cnt[AUD_CHANNELS] = {0};
+    for (int i = 0; i < AUD_VOICES; i++) {
+        const aud_voice_t *w = &e->voices[i];
+        if (w->env != ENV_OFF || w->pend) {
+            cnt[w->ch & 15]++;
+        }
+    }
+    aud_voice_t *best = NULL;
+    int brank = 99;
+    for (int i = 0; i < AUD_VOICES; i++) {
+        aud_voice_t *w = &e->voices[i];
+        if (w->pend) {
+            continue;
+        }
+        bool rel = w->env == ENV_RELEASE;
+        int rank;
+        if (w->env == ENV_KILL) {
+            rank = 0;
+        } else if (w->echo) {
+            rank = rel ? 1 : 2;
+        } else if (w->ch == ch) {
+            rank = rel ? 3 : 4;
+        } else if (cnt[w->ch & 15] > w->patch.reserve) {
+            rank = rel ? 5 : 6;
+        } else {
+            rank = 7;
+        }
+        bool better = rank < brank;
+        if (rank == brank) {
+            better = (rank == 1 || rank == 3 || rank == 5) ? w->level < best->level
+                                                             : (int32_t)(w->order - best->order) < 0;
+        }
+        if (better) {
+            best = w;
+            brank = rank;
+        }
+    }
+    return best ? best : &e->voices[0];
 }
 
 uint32_t aud_note_start(aud_engine_t *e, int ch, int note, int vel, uint32_t serial, aud_voice_t **out)
@@ -358,12 +412,12 @@ uint32_t aud_note_start(aud_engine_t *e, int ch, int note, int vel, uint32_t ser
     if (out) {
         *out = NULL;
     }
-    if (!c->handle) {
+    if (!c->handle && c->cfg_slot == AUD_NONE16) {
         return 0;                           // unassigned channels are silent (FR-19)
     }
     bool mpe = e->mpe_first <= e->mpe_last && ch >= e->mpe_first && ch <= e->mpe_last;
     // The patch's voice mode: voices = 1 is mono (legato if it asks), more is a cap.
-    uint16_t hm = atomic_load_explicit(&e->handles[c->handle], memory_order_acquire);
+    uint16_t hm = aud_chan_instr(e, c);
     const aud_patch_t *pp = (hm & H_PATCH) ? &e->cold->patches[hm & 0xFF] : NULL;
     int cap = pp ? pp->voices : 0;
     bool legato = c->legato || (cap == 1 && pp->legato);
@@ -446,24 +500,8 @@ uint32_t aud_note_start(aud_engine_t *e, int ch, int note, int vel, uint32_t ser
         }
         if (steal) {
             if (!v) {
-                // Steal: the quietest releasing voice, else the oldest.
-                for (int i = 0; i < AUD_VOICES; i++) {
-                    aud_voice_t *w = &e->voices[i];
-                    if (w->env == ENV_RELEASE && !w->pend && (!v || w->level < v->level)) {
-                        v = w;
-                    }
-                }
-            }
-            if (!v) {
-                for (int i = 0; i < AUD_VOICES; i++) {
-                    aud_voice_t *w = &e->voices[i];
-                    if (!w->pend && (!v || (int32_t)(w->order - v->order) < 0)) {
-                        v = w;
-                    }
-                }
-            }
-            if (!v) {
-                v = &e->voices[0];
+                v = pick_victim(e, ch);
+                atomic_fetch_add(&e->c_stolen, 1);
             }
             // Fade the old note for 2 ms, then start this one (no click).
             aud_voice_clear_ramps(e, v);
@@ -634,31 +672,70 @@ static void noise(aud_voice_t *v, int16_t *t, int n, uint32_t step)
     v->noise_ph = np;
 }
 
-static void osc(aud_voice_t *v, int16_t *t, int n, uint32_t step, uint32_t pw)
+static inline int16_t w_sine(uint32_t ph, uint32_t pw)
+{
+    return (int16_t)sine_at(ph);
+}
+
+static inline int16_t w_pulse(uint32_t ph, uint32_t pw)
+{
+    return ph < pw ? 32767 : -32767;
+}
+
+static inline int16_t w_saw(uint32_t ph, uint32_t pw)
+{
+    return (int16_t)(ph >> 16);
+}
+
+static inline int16_t w_tri(uint32_t ph, uint32_t pw)
+{
+    int32_t u = (int32_t)(ph >> 16);
+    return (int16_t)(u < 32768 ? 2 * u - 32768 : 98303 - 2 * u);
+}
+
+static inline uint32_t mod_step(uint32_t inc, uint32_t ratio)
+{
+    uint64_t m = ((uint64_t)inc * ratio) >> 16;
+    return m > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)m;
+}
+
+// One oscillator loop per waveform and case, so the common one (no FM, a fixed
+// step) has nothing extra in it. sa: a step per sample (vibrato) or NULL. fmd:
+// the FM depth, Q16: 0 never touches the modulator. With FM a sine at fmr
+// (Q16) times the carrier's own step shifts the carrier's phase by up to
+// +-1 cycle at depth 1; its phase is its own, so ratios like 1.05 stay
+// non-integer.
+#define OSC_LOOPS(W)                                                                    \
+    if (fmd) {                                                                          \
+        uint32_t mp = v->fm_phase;                                                      \
+        for (int i = 0; i < n; i++) {                                                   \
+            uint32_t inc = sa ? sa[i] : step;                                           \
+            uint32_t dev = (uint32_t)((int64_t)sine_at(mp) * fmd) << 1;                 \
+            t[i] = W(ph + dev, pw);                                                     \
+            ph += inc;                                                                  \
+            mp += mod_step(inc, fmr);                                                   \
+        }                                                                               \
+        v->fm_phase = mp;                                                               \
+    } else if (sa) {                                                                    \
+        for (int i = 0; i < n; i++) {                                                   \
+            t[i] = W(ph, pw);                                                           \
+            ph += sa[i];                                                                \
+        }                                                                               \
+    } else {                                                                            \
+        for (int i = 0; i < n; i++, ph += step) {                                       \
+            t[i] = W(ph, pw);                                                           \
+        }                                                                               \
+    }
+
+static void osc(aud_voice_t *v, int16_t *t, int n, uint32_t step, uint32_t pw, const uint32_t *sa,
+                uint32_t fmd, uint32_t fmr)
 {
     uint32_t ph = v->phase;
     switch (v->wave) {
-    case AUD_WAVE_SINE:
-        for (int i = 0; i < n; i++, ph += step) {
-            t[i] = (int16_t)sine_at(ph);
-        }
-        break;
-    case AUD_WAVE_PULSE:
-        for (int i = 0; i < n; i++, ph += step) {
-            t[i] = ph < pw ? 32767 : -32767;
-        }
-        break;
-    case AUD_WAVE_SAW:
-        for (int i = 0; i < n; i++, ph += step) {
-            t[i] = (int16_t)(ph >> 16);
-        }
-        break;
-    case AUD_WAVE_TRI:
-        for (int i = 0; i < n; i++, ph += step) {
-            int32_t u = (int32_t)(ph >> 16);
-            t[i] = (int16_t)(u < 32768 ? 2 * u - 32768 : 98303 - 2 * u);
-        }
-        break;
+    case AUD_WAVE_SINE: OSC_LOOPS(w_sine) break;
+    case AUD_WAVE_PULSE: OSC_LOOPS(w_pulse) break;
+    case AUD_WAVE_SAW: OSC_LOOPS(w_saw) break;
+    case AUD_WAVE_TRI: OSC_LOOPS(w_tri) break;
     default:
         noise(v, t, n, step);
         ph += step * (uint32_t)n;
@@ -705,6 +782,21 @@ static uint32_t synth_step(const aud_engine_t *e, int32_t pitch)
     return st > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)st;
 }
 
+// 2^(semis * ln2 / 12) for small signed semis (Q16 in, Q16 out): the
+// series to the cube is within 0.4% up to 12 semitones and 0.002% at 2.6.
+static inline uint32_t vib_ratio(int32_t semis_q16)
+{
+    int64_t y = ((int64_t)semis_q16 * 3785) >> 16;          // Q16 of semis * ln2 / 12
+    int64_t y2 = (y * y) >> 16;
+    int64_t r = AUD_ONE + y + (y2 >> 1) + (((y2 * y) >> 16) / 6);
+    return r < 0 ? 0 : (uint32_t)r;
+}
+
+static inline uint32_t phase_from_degrees(int32_t deg_q16)
+{
+    return (uint32_t)(((uint64_t)(uint32_t)deg_q16 << 32) / ((uint64_t)360 << 16));
+}
+
 void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
 {
     aud_chan_t *c = &e->chans[v->ch];
@@ -721,15 +813,16 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
         if (v->is_sample) {
             alive = sampler(v, t, n, v->step, v->smp->loop_end > v->smp->loop_start);
         } else {
-            osc(v, t, n, v->step, (uint32_t)aud_eff(e, v, AUD_P_PW) << 16);
+            osc(v, t, n, v->step, (uint32_t)aud_eff(e, v, AUD_P_PW) << 16, NULL, v->fm_dev, v->fm_ratio);
         }
     } else {
         ramps_advance(e, v, n);
-        // LFO
+        if (v->age == 0) {
+            v->lfo_phase = phase_from_degrees(aud_eff(e, v, AUD_P_LFO_PHASE));  // the LFO starts at its phase
+        }
+        // LFO: pitch and amplitude follow it sample by sample, cutoff once a segment
         int32_t rate = aud_eff(e, v, AUD_P_VIB_RATE);
         uint32_t lstep = (uint32_t)(((uint64_t)(uint32_t)rate << 16) / e->rate);
-        v->lfo_phase += lstep * (uint32_t)n;
-        int32_t lfo = sine_at(v->lfo_phase);                    // Q15
         int32_t fade = AUD_ONE;
         int32_t delay = aud_eff(e, v, AUD_P_VIB_DELAY);
         if (delay > 0) {
@@ -737,6 +830,18 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
             fade = v->age >= ds ? AUD_ONE : (int32_t)(((uint64_t)v->age << 16) / (ds ? ds : 1));
         }
         uint8_t tg = v->patch.lfo_targets;
+        int32_t vdepth = (tg & AUD_LFO_PITCH) ? aud_mul16(aud_eff(e, v, AUD_P_VIB_DEPTH), fade) : 0;  // semitones Q16
+        int32_t trem = (tg & AUD_LFO_AMP) ? aud_mul16(aud_eff(e, v, AUD_P_TREM), fade) : 0;
+        bool vib_ps = vdepth > 0 && !v->is_sample;
+        int16_t *lb = e->lfo_buf;
+        uint32_t ph0 = v->lfo_phase;
+        if (vib_ps || trem > 0) {
+            for (int i = 0; i < n; i++) {
+                lb[i] = (int16_t)sine_at(ph0 + lstep * (uint32_t)i);
+            }
+        }
+        v->lfo_phase = ph0 + lstep * (uint32_t)n;
+        int32_t lfo = sine_at(v->lfo_phase);                    // Q15, at the segment's end
         // Pitch, in 1/256 semitone
         int32_t pitch = v->note * 256 + v->bend_note + c->tune_coarse + c->tune_fine + v->glide;
         pitch += (int32_t)(((int64_t)c->bend * c->bend_range) / 8192);
@@ -745,9 +850,8 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
             pitch += (int32_t)(((int64_t)mc->bend * mc->bend_range) / 8192);
         }
         pitch += (int32_t)(((int64_t)aud_eff(e, v, AUD_P_DETUNE) * 256 / 100) >> 16);
-        if (tg & AUD_LFO_PITCH) {
-            int32_t depth = aud_mul16(aud_eff(e, v, AUD_P_VIB_DEPTH), fade);   // semitones Q16
-            pitch += (int32_t)(((int64_t)depth * lfo) >> 23);                  // * 256 / 32768 / 65536
+        if (vdepth > 0 && v->is_sample) {
+            pitch += (int32_t)(((int64_t)vdepth * lfo) >> 23);                  // * 256 / 32768 / 65536
         }
         if (v->glide) {
             int32_t d = (int32_t)(((int64_t)v->glide_step * n) >> 8);
@@ -769,19 +873,23 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
             step = synth_step(e, pitch);
         }
         v->step = step;
+        uint32_t *sa = NULL;
+        if (vib_ps) {
+            sa = e->step_buf;
+            for (int i = 0; i < n; i++) {
+                uint64_t st = ((uint64_t)step * vib_ratio((int32_t)(((int64_t)vdepth * lb[i]) >> 15))) >> 16;
+                sa[i] = st > 0x7FFFFFFFu ? 0x7FFFFFFFu : (uint32_t)st;
+            }
+        }
         // Envelope
         env_advance(e, v, n);
         int32_t lv = v->level >> 8;                             // Q16
-        // Gain: velocity, volume, CC 7, CC 11, tremolo
+        // Gain: velocity, volume, CC 7, CC 11, channel level and mute
         int32_t g = (int32_t)((uint32_t)v->vel * v->vel * 65536u / 16129u);
         g = aud_mul16(g, aud_eff(e, v, AUD_P_VOLUME));
         g = aud_mul16(g, (int32_t)((uint32_t)c->vol * c->vol * 65536u / 16129u));
         g = aud_mul16(g, (int32_t)((uint32_t)c->expr * c->expr * 65536u / 16129u));
-        if (tg & AUD_LFO_AMP) {
-            int32_t trem = aud_mul16(aud_eff(e, v, AUD_P_TREM), fade);
-            int32_t dip = aud_mul16(trem, (lfo + 32768) * 2) / 2;   // 0..trem
-            g = aud_mul16(g, AUD_ONE - dip);
-        }
+        g = aud_mul16(g, c->gain);
         g = aud_mul16(g, AUD_VOICE_SCALE);
         if (e->nch == 2) {
             int32_t pan = aud_eff(e, v, AUD_P_PAN);
@@ -798,10 +906,29 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
         if (v->is_sample) {
             alive = sampler(v, t, n, step, loop);
         } else {
-            osc(v, t, n, step, (uint32_t)aud_eff(e, v, AUD_P_PW) << 16);
+            uint32_t fmd = 0, fmr = AUD_ONE;
+            if (v->wave != AUD_WAVE_NOISE) {
+                fmd = (uint32_t)aud_eff(e, v, AUD_P_FM_DEPTH);
+                fmr = (uint32_t)aud_eff(e, v, AUD_P_FM_RATIO);
+            }
+            v->fm_dev = fmd;
+            v->fm_ratio = fmr;
+            osc(v, t, n, step, (uint32_t)aud_eff(e, v, AUD_P_PW) << 16, sa, fmd, fmr);
         }
-        // Filter: Chamberlin state-variable low-pass, fixed point
-        if (v->patch.filter) {
+        // Filter: Chamberlin state-variable, fixed point. LP: the low-pass
+        // output. Tilt: the low-pass (tilt < 0) or high-pass (tilt > 0)
+        // output crossfaded into the dry signal by |tilt|, so 0 is the dry
+        // signal itself and the filter is skipped.
+        int32_t tilt1 = 0;
+        bool run_filter = v->patch.filter == AUD_FILTER_LP;
+        if (v->patch.filter == AUD_FILTER_TILT) {
+            tilt1 = aud_eff(e, v, AUD_P_TILT);
+            run_filter = tilt1 != 0 || v->tilt_prev != 0;
+            if (!run_filter) {
+                v->lp = v->bp = 0;
+            }
+        }
+        if (run_filter) {
             int32_t cut = aud_eff(e, v, AUD_P_CUTOFF);
             cut += aud_mul16(aud_eff(e, v, AUD_P_FENV), lv);
             cut += (int32_t)(((int64_t)v->patch.key_track * ((int32_t)v->note - 60) * 65536 / 135) >> 16);
@@ -819,15 +946,45 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
             }
             int32_t q = 23170 - aud_mul16(aud_eff(e, v, AUD_P_RES), 21532);  // Q14: 1.41 .. 0.1
             int32_t lp = v->lp, bp = v->bp;
+            int32_t tilt0 = v->tilt_prev;
+            bool tilt_mode = v->patch.filter == AUD_FILTER_TILT;
             for (int i = 0; i < n; i++) {
+                int32_t x = t[i];
                 lp += (f * bp) >> 15;
                 lp = aud_clampi(lp, -65535, 65535);
-                int32_t hp = aud_clampi(t[i] - lp - ((q * bp) >> 14), -65535, 65535);
+                int32_t hp = aud_clampi(x - lp - ((q * bp) >> 14), -65535, 65535);
                 bp = aud_clampi(bp + ((f * hp) >> 15), -65535, 65535);
-                t[i] = (int16_t)aud_clampi(lp, -32767, 32767);
+                if (tilt_mode) {
+                    int32_t sw = tilt0 + (int32_t)(((int64_t)(tilt1 - tilt0) * (i + 1)) / n);
+                    int32_t w = sw < 0 ? -sw : sw;
+                    int32_t wet = sw < 0 ? lp : hp;
+                    x += (int32_t)(((int64_t)(wet - x) * w) >> 16);
+                } else {
+                    x = lp;
+                }
+                t[i] = (int16_t)aud_clampi(x, -32767, 32767);
             }
             v->lp = lp;
             v->bp = bp;
+        }
+        v->tilt_prev = tilt1;
+        // Bit crusher: before the envelope (it is in the gains), so a release
+        // tail is the same crushed wave at a falling level, not noise.
+        int32_t bits = aud_eff(e, v, AUD_P_BITS);
+        if (bits < 16) {
+            int sh = bits <= 4 ? 12 : bits <= 8 ? 8 : 4;
+            int32_t half = 1 << (sh - 1);
+            for (int i = 0; i < n; i++) {
+                int32_t x = ((t[i] + half) >> sh) * (1 << sh);
+                t[i] = (int16_t)(x > 32767 ? 32767 : x);
+            }
+        }
+        // Tremolo, per sample: 0 at the LFO's lowest, `trem` at its highest
+        if (trem > 0) {
+            for (int i = 0; i < n; i++) {
+                int32_t dip = (int32_t)(((int64_t)trem * (lb[i] + 32768)) >> 16);
+                t[i] = (int16_t)(((int32_t)t[i] * (AUD_ONE - dip)) >> 16);
+            }
         }
     }
     // Mix with gains ramped across the segment

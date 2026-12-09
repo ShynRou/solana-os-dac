@@ -1,6 +1,7 @@
 # Host tests for the audio core (no ESP-IDF needed).
 #   make test            build and run the tests
 #   make golden          re-record golden.txt after an intended change
+#   make bench           cost per voice and memory figures, built without the sanitizers
 #   make render          the event-script renderer: build/render <script> <out.wav>
 #   make fixtures        regenerate fixtures/ with ffmpeg
 
@@ -17,6 +18,12 @@ build:
 
 build/run_tests: test_audio.c harness.c $(CORE) $(HDRS) | build
 	$(CC) $(CFLAGS) $(SAN) -o $@ test_audio.c harness.c $(CORE) -lm
+
+build/bench: test_audio.c harness.c $(CORE) $(HDRS) | build
+	$(CC) $(CFLAGS) -o $@ test_audio.c harness.c $(CORE) -lm
+
+bench: build/bench
+	./build/bench | grep -E "^(cpu|ram):"
 
 build/render: render.c harness.c $(CORE) $(HDRS) | build
 	$(CC) $(CFLAGS) -o $@ render.c harness.c $(CORE) -lm
@@ -35,4 +42,4 @@ fixtures:
 clean:
 	rm -rf build
 
-.PHONY: all test golden render fixtures clean
+.PHONY: all test golden render fixtures clean bench

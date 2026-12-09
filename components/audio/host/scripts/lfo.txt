@@ -1,0 +1,15 @@
+# The fast LFO: 200 Hz tremolo and vibrato on a sine, then the same at 180 degrees.
+init 32000 2
+synth 1 wave=sine attack=5 decay=100 sustain=0.8 release=150 vibrato_rate=200 vibrato_depth=2.6 tremolo_depth=0.5
+assign 0 1
+at 0
+on 0 69 100 lfo_phase=0
+at 500
+off 0 69
+on 0 69 100 lfo_phase=180
+at 1000
+off 0 69
+on 0 81 100 vibrato_rate=6 vibrato_depth=0.5 vibrato_delay=0
+at 1500
+off 0 81
+at 1800

@@ -441,6 +441,8 @@ void audio_synth_default(audio_synth_t *s)
     s->sustain = p.p[AUD_P_SUSTAIN] / 65536.0f;
     s->release = (float)p.p[AUD_P_RELEASE];
     s->cutoff = 1.0f;
+    s->fm_ratio = 2.0f;
+    s->bits = 16;
     s->lfo_rate = 5.0f;
     s->volume = 1.0f;
 }
@@ -449,7 +451,7 @@ static void to_patch(const audio_synth_t *s, aud_patch_t *p)
 {
     aud_patch_default(p);
     p->wave = (uint8_t)(s->wave >= 0 && s->wave < AUD_WAVE_COUNT ? s->wave : AUD_WAVE_SINE);
-    p->filter = s->filter;
+    p->filter = s->filter ? (s->filter_mode == AUD_FILTER_TILT ? AUD_FILTER_TILT : AUD_FILTER_LP) : AUD_FILTER_OFF;
     p->lfo_targets = (uint8_t)(s->lfo_targets ? s->lfo_targets : AUD_LFO_PITCH | AUD_LFO_AMP | AUD_LFO_CUTOFF);
     const struct { int param; float v; } m[] = {
         { AUD_P_VOLUME, s->volume }, { AUD_P_PAN, s->pan }, { AUD_P_CUTOFF, s->cutoff },
@@ -457,7 +459,9 @@ static void to_patch(const audio_synth_t *s, aud_patch_t *p)
         { AUD_P_SUSTAIN, s->sustain }, { AUD_P_RELEASE, s->release }, { AUD_P_VIB_RATE, s->lfo_rate },
         { AUD_P_VIB_DEPTH, s->vibrato }, { AUD_P_VIB_DELAY, s->lfo_delay }, { AUD_P_TREM, s->tremolo },
         { AUD_P_PW, s->pw }, { AUD_P_DETUNE, s->detune }, { AUD_P_FENV, s->fenv },
-        { AUD_P_PORTA, s->portamento },
+        { AUD_P_PORTA, s->portamento }, { AUD_P_TILT, s->tilt }, { AUD_P_FM_RATIO, s->fm_ratio },
+        { AUD_P_FM_DEPTH, s->fm_depth }, { AUD_P_LFO_PHASE, s->lfo_phase },
+        { AUD_P_BITS, s->bits ? (float)s->bits : 16.0f }, { AUD_P_ECHO, (float)s->echo },
     };
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); i++) {
         p->p[m[i].param] = aud_param_from_q16(m[i].param, q16(m[i].v));
@@ -467,6 +471,7 @@ static void to_patch(const audio_synth_t *s, aud_patch_t *p)
     p->noise = (uint8_t)(s->noise >= 0 && s->noise < AUD_NOISE_COUNT ? s->noise : AUD_NOISE_WHITE);
     p->voices = (uint8_t)(s->voices < 0 ? 0 : s->voices > AUD_VOICES ? AUD_VOICES : s->voices);
     p->legato = s->legato;
+    p->reserve = (uint8_t)(s->reserve < 0 ? 0 : s->reserve > AUD_VOICES ? AUD_VOICES : s->reserve);
 }
 
 int audio_synth_new(const audio_synth_t *s)
@@ -618,6 +623,38 @@ int audio_chord(int ch, const int *notes, int count, int vel, uint32_t delay_ms,
     }
     leave();
     return started;
+}
+
+int audio_mute(int ch, bool muted, uint32_t delay_ms)
+{
+    ENTER();
+    int rc = ok(aud_mute(s_eng, ch, muted, ms(delay_ms)));
+    leave();
+    return rc;
+}
+
+int audio_level(int ch, float level, uint32_t delay_ms)
+{
+    ENTER();
+    int rc = ok(aud_level(s_eng, ch, q16(level), ms(delay_ms)));
+    leave();
+    return rc;
+}
+
+int audio_configure(const uint8_t *chans, const audio_synth_t *synths, int n)
+{
+    if (n < 1 || n > AUD_CHANNELS) {
+        return AUD_ERR_ARG;
+    }
+    ENTER();
+    aud_patch_t p[AUD_CHANNELS];
+    for (int i = 0; i < n; i++) {
+        to_patch(&synths[i], &p[i]);
+    }
+    int rc = aud_configure(s_eng, chans, p, n);
+    s_used = true;
+    leave();
+    return rc;
 }
 
 int audio_note_off(int ch, int note, uint32_t delay_ms)
@@ -863,6 +900,22 @@ int audio_transport_stop(void)
     return rc;
 }
 
+int audio_transport_run(bool run)
+{
+    ENTER();
+    int rc = ok(aud_transport_run(s_eng, run));
+    leave();
+    return rc;
+}
+
+bool audio_transport_running(void)
+{
+    if (!s_lock || !s_task || !s_eng) {
+        return true;
+    }
+    return aud_transport_running(s_eng);
+}
+
 void audio_grid(aud_grid_t *g)
 {
     memset(g, 0, sizeof(*g));
@@ -924,6 +977,7 @@ int64_t audio_stop(int ch, const aud_edit_opts_t *o)
 void audio_stats(audio_stats_t *out)
 {
     memset(out, 0, sizeof(*out));
+    out->transport_running = true;
     out->rate = s_rate;
     out->channels = (uint32_t)s_chans;
     if (!s_lock) {
@@ -944,6 +998,10 @@ void audio_stats(audio_stats_t *out)
         out->tl_late = st.tl_late;
         out->tl_free = st.tl_free;
         out->clipped = st.clipped;
+        out->voices_stolen = st.voices_stolen;
+        out->echo_dropped = st.echo_dropped;
+        out->timeline_size = st.timeline_size;
+        out->transport_running = st.running != 0;
         out->running = true;
         out->dac_awake = !atomic_load(&s_asleep);
         out->cpu = atomic_load(&s_cpu) / 100.0f;

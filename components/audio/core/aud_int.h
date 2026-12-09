@@ -9,8 +9,8 @@
 #define AUD_NONE16          0xFFFF
 #define AUD_ONE             65536       // 1.0 in Q16
 #define AUD_ENV_ONE         (1 << 24)   // envelope full scale
-#define AUD_MIN_ATTACK_MS   2           // FR-23
-#define AUD_MIN_RELEASE_MS  5
+#define AUD_MIN_ATTACK_MS   1           // envelope ramps never get shorter: a rectangle still fades in and out
+#define AUD_MIN_RELEASE_MS  1
 #define AUD_KILL_MS         2           // stolen and killed voices
 #define AUD_VOICE_SCALE     22938       // 0.35: one voice's peak, Q16 (the limiter takes the rest)
 #define AUD_F0_Q16          535809      // MIDI note 0, 8.1758 Hz, Q16
@@ -39,6 +39,8 @@ enum {
     EV_MAP_CC,              // ch, a cc, value def index
     EV_MPE,                 // a first, b last
     EV_ALL_OFF,             // a kill
+    EV_MUTE,                // ch, a muted
+    EV_LEVEL,               // ch, value level Q16
 };
 
 typedef struct {
@@ -60,6 +62,8 @@ enum {
     CMD_SONG_PLAY,          // song, opts
     CMD_SONG_PAUSE,
     CMD_SONG_STOP,
+    CMD_TRANSPORT_RUN,      // applied when popped; value: 1 run, 0 freeze
+    CMD_CONFIGURE,          // applied when popped; block: the cold cfg entry
 };
 
 typedef struct {
@@ -98,6 +102,10 @@ typedef struct {
     uint8_t pend;           // a stolen voice: start the pending note when the fade ends
     uint8_t nramps;
     uint8_t wave;
+    uint8_t echo;           // an echo repeat: stolen first
+    uint32_t fm_phase;      // the FM modulator's phase
+    uint32_t fm_ratio, fm_dev;  // the last segment's (Q16), kept for the kill fade
+    int32_t tilt_prev;      // the tilt weight the last segment ended on, Q16
     uint32_t serial;
     uint32_t age;           // samples since the note started (vibrato delay)
     uint32_t order;         // start order: oldest is stolen first
@@ -149,6 +157,10 @@ typedef struct {
 
 typedef struct {
     uint16_t handle;        // instrument, 0 none
+    uint16_t cfg_slot;      // aud_configure's patch slot (AUD_NONE16: use handle)
+    uint8_t muted;
+    int32_t level;          // Q16, as set (0..1)
+    int32_t gain, gain_prev;    // Q16: what voices apply now, moving to its target (level squared, or 0)
     uint8_t vol, expr, pan_cc;
     uint8_t mod;
     uint8_t sustain, sostenuto, soft, legato, porta_on, mono;
@@ -232,8 +244,15 @@ typedef struct {
     aud_sample_t s[AUD_BANK_SAMPLES];
 } aud_bank_t;
 
+// aud_configure: the channels and the patch slots each takes.
+#define AUD_CFGS            2
 typedef struct {
-    aud_item_t nodes[AUD_TL_NODES];
+    uint8_t n;
+    uint8_t ch[AUD_CHANNELS];
+    uint8_t slot[AUD_CHANNELS];
+} aud_cfg_t;
+
+typedef struct {
     aud_item_t stage[AUD_STAGE_BLOCKS][AUD_STAGE_ITEMS];
     _Atomic uint8_t stage_busy[AUD_STAGE_BLOCKS];
     uint16_t stage_n[AUD_STAGE_BLOCKS];
@@ -243,10 +262,22 @@ typedef struct {
     aud_bank_t banks[AUD_BANKS];
     _Atomic uint8_t bank_count[AUD_BANKS];
     aud_song_t songs[AUD_SONGS];
+    aud_cfg_t cfg[AUD_CFGS];
+    _Atomic uint8_t cfg_busy[AUD_CFGS];
     aud_map_def_t map_defs[AUD_MAP_DEFS];
     struct { uint8_t bank, program; uint16_t handle; } programs[AUD_PROGRAMS];
     _Atomic uint8_t nprograms;
 } aud_cold_t;
+
+// Work the engine scheduled itself, fired by the clock.
+enum { DF_ECHO, DF_ARP, DF_SLIDE };
+
+typedef struct {
+    aud_item_t it;          // the note item (tick: its start)
+    uint32_t due, end;      // ticks
+    uint32_t serial;        // slide: the voice
+    uint8_t used, kind, ch, idx;
+} aud_defer_t;
 
 // Handle map entries: 0 none, PATCH | slot, BANK | bank index.
 #define H_PATCH             0x100
@@ -267,6 +298,7 @@ struct aud_engine {
     uint32_t serial;                // last note serial handed out
     uint8_t nmap_defs;
     uint8_t nbanks, nsongs;
+    int16_t cfg_slot[AUD_CHANNELS]; // aud_configure's slot per channel (-1 none)
     uint32_t last_apply[AUD_CHANNELS];  // keeps edits on a channel in the order they were made
     _Atomic uint16_t handles[AUD_HANDLES];
     uint8_t handle_used[AUD_HANDLES];
@@ -298,14 +330,17 @@ struct aud_engine {
     uint32_t bpm_q16, ppqn, beats;
     uint32_t tick_done;             // ticks up to here are processed
     bool tick_fresh;                // tick_done is unset (start of a run)
+    bool running;                   // the transport runs
+    aud_defer_t defers[AUD_DEFERS];
+    aud_item_t nodes[AUD_TL_NODES]; // timeline items: the hot state, internal RAM
     uint16_t tl_free_head;
     uint32_t tl_free;
     uint32_t blocks;                // blocks rendered (patch slot reuse)
 
     // Published to the producer
     _Atomic uint32_t pub_samples, pub_clock, pub_spt, pub_bpm, pub_ppqn, pub_beats, pub_tl_free,
-                     pub_blocks, pub_block_frames;
-    _Atomic uint32_t c_dropped, c_stale, c_ignored, c_ramps, c_rejected, c_late, c_voices, c_clipped;
+                     pub_blocks, pub_block_frames, pub_running;
+    _Atomic uint32_t c_dropped, c_stale, c_ignored, c_ramps, c_rejected, c_late, c_voices, c_clipped, c_stolen, c_echo_drop;
 
     aud_seq_t seq;
 
@@ -321,6 +356,8 @@ struct aud_engine {
     int render_pos;                 // where the current segment starts in acc_*
     int32_t acc_l[AUD_BLOCK_MAX], acc_r[AUD_BLOCK_MAX];
     int16_t tmp[AUD_CHUNK];
+    int16_t lfo_buf[AUD_CHUNK];     // per-sample LFO of the voice being rendered, Q15
+    uint32_t step_buf[AUD_CHUNK];   // per-sample oscillator steps (vibrato)
 };
 
 // ---------------------------------------------------------------------------
@@ -361,6 +398,10 @@ void aud_voice_param(aud_engine_t *e, aud_voice_t *v, int p, int32_t value);
 void aud_voice_ramp(aud_engine_t *e, aud_voice_t *v, int p, int32_t value, uint32_t ms);
 void aud_voice_clear_ramps(aud_engine_t *e, aud_voice_t *v);
 int32_t aud_eff(const aud_engine_t *e, const aud_voice_t *v, int p);
+uint16_t aud_chan_instr(const aud_engine_t *e, const aud_chan_t *c);   // the handle map entry (H_*) in force
+bool aud_chan_is_mono(const aud_engine_t *e, const aud_chan_t *c);
+uint32_t aud_ms_to_ticks(const aud_engine_t *e, uint32_t ms);          // rounded up
+void aud_chan_gain_advance(aud_engine_t *e, int n);
 
 // aud_chan.c
 void aud_chan_reset(aud_engine_t *e, int ch, bool all);
@@ -376,8 +417,10 @@ void aud_tl_process(aud_engine_t *e, uint32_t tick);        // everything due at
 uint32_t aud_tl_next(aud_engine_t *e);                      // next tick with work (UINT32_MAX none)
 void aud_tl_take_cmds(aud_engine_t *e);
 void aud_tl_set_tempo(aud_engine_t *e, uint32_t bpm_q16);
+void aud_tl_defer_clear(aud_engine_t *e, int ch);              // ch or AUD_ALL; keeps nothing
 void aud_tl_clear_channel(aud_engine_t *e, int ch, bool song_only);
 void aud_seq_feed(aud_engine_t *e);
 void aud_seq_start(aud_engine_t *e, const aud_cmd_t *c);
 void aud_seq_halt(aud_engine_t *e, bool rewind);
 int aud_tl_insert(aud_engine_t *e, int ch, const aud_item_t *it);
+bool aud_post_cmd(aud_engine_t *e, const aud_cmd_t *c);     // [P]

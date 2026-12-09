@@ -23,7 +23,12 @@ check("bad noise", not pcall(audio.synth, {wave = "noise", noise = "blue"}))
 local poly = audio.synth{wave = "pulse", voices = 3, adsr = {5, 50, 0.7, 100}}
 check("voices", math.type(poly) == "integer")
 check("mono legato", math.type(audio.synth{wave = "saw", mono = true, legato = true}) == "integer")
-check("voices range", not pcall(audio.synth, {voices = 17}))
+check("voices range", math.type(audio.synth{voices = 24}) == "integer" and not pcall(audio.synth, {voices = 25}))
+check("square wave", math.type(audio.synth{wave = "square"}) == "integer")
+check("fm, tilt, lfo phase, bits, echo, reserve", math.type(audio.synth{
+  wave = "saw", bits = 8, echo = 120, reserve = 4, fm = {ratio = 1.5, depth = 0.3},
+  filter = {mode = "tilt", cutoff = 0.5, tilt = -0.5}, lfo = {rate = 200, vibrato = 2.6, tremolo = 0.5, phase = 180}}) == "integer")
+check("bad filter mode", not pcall(audio.synth, {filter = {mode = "band"}}))
 local b, err = audio.bank{{file = "nope.wav"}}
 check("bank missing file", b == nil and tostring(err):find("nope.wav", 1, true) ~= nil, err)
 check("assign", audio.assign(0, lead) == true)
@@ -35,6 +40,9 @@ check("note_ramp", audio.note_ramp(n, "cutoff", 0.2, 300) == true)
 check("unknown param", not pcall(audio.param, 0, "nope", 1))
 check("bundle names", not pcall(audio.note_on, 0, 61, 100, 0, {wobble = 1}))
 check("param", audio.param(0, "cutoff", 0.6) == true)
+for _, name in ipairs{"fm_ratio", "fm_depth", "tilt", "lfo_phase", "bits", "echo"} do
+  check("param " .. name, audio.param(0, name, name == "bits" and 8 or 0.5) == true)
+end
 check("cc", audio.cc(0, 74, 90) == true)
 check("bend", audio.bend(0, 0.5) == true)
 check("nrpn", audio.nrpn(0, 1, 40) == true)
@@ -47,7 +55,24 @@ local at = audio.insert(1, {{0, "note", 48, 100, 240}, {480, "cc", 74, 30}, {960
                         {quant = "bar"})
 check("insert on the bar", math.type(at) == "integer" and at % g.bar == 0, at)
 check("bad item", not pcall(audio.insert, 1, {{0, "chord"}}))
+check("note item params", math.type(audio.insert(1, {{0, "note", 60, 100, 240, params = {cutoff = 0.4, tilt = -1, echo = 120}}},
+                                                   {quant = "tick"})) == "integer")
+check("note item chord", math.type(audio.insert(1, {{0, "note", {60, 64, 67}, 100, 240, mode = "arp", step = 60}},
+                                                 {quant = "now"})) == "integer")
+check("note item slide", math.type(audio.insert(1, {{0, "note", {60, 72}, 100, 240, mode = "slide"}})) == "integer")
+check("note item too many notes", not pcall(audio.insert, 1, {{0, "note", {60, 61, 62, 63, 64}, 100, 240}}))
+check("note item bad mode", not pcall(audio.insert, 1, {{0, "note", {60, 61}, 100, 240, mode = "strum"}}))
 check("stop channel", math.type(audio.stop{channel = 1}) == "integer")
+check("mute", audio.mute(1, true) == true and audio.mute(1, false) == true)
+check("level", audio.level(1, 0.5) == true)
+check("configure", audio.configure{channels = {{channel = 4, wave = "square"}, {channel = 5, wave = "saw", bits = 4}}} == true)
+check("configure bad", not pcall(audio.configure, {channels = {}}))
+check("transport freeze", audio.transport{run = false} == true)
+check("stats while frozen", audio.stats().transport_running == false)
+check("transport reset", audio.transport{reset = true} == true)
+check("transport resume", audio.transport{run = true} == true)
+check("tempo now", math.type(audio.transport{bpm = 150, quant = "now"}) == "integer")
+audio.transport{bpm = 120}
 audio.assign(3, poly)
 local chord = audio.chord(3, {48, 52, 55, 60, 64}, 90, 0, 20)
 check("chord handles", type(chord) == "table" and #chord == 5 and math.type(chord[1]) == "integer", chord and #chord)
@@ -67,6 +92,8 @@ function on_tick(ms)
   if waited < 600 then return end
   local s = audio.stats()
   check("running", s.running and s.rate == 32000 and s.channels == 2)
+  check("stats fields", s.timeline_size >= 256 and s.timeline_free <= s.timeline_size and s.voices_stolen ~= nil
+    and s.echo_dropped ~= nil and s.transport_running == true)
   check("voices", s.voices_active >= 1, s.voices_active)
   check("clock moves", audio.clock() > c0, audio.clock() - c0)
   check("heard behind clock", audio.heard() <= audio.clock())
