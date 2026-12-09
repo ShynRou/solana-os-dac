@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds every example (and the probes in ../tests/api, ../tests/libc and
+# Builds every example (and the probes in ../tests/api, ../tests/audio, ../tests/libc and
 # ../tests/host) with badge-cc into build/<name>.wasm, plus build/<name>.aot when
 # wamrc is there (checking only: a badge takes native code from the store alone).
 # Then runs each module on the mock host when bun is installed
@@ -26,7 +26,7 @@ command -v bun >/dev/null 2>&1 || mock=
 mkdir -p "$out"
 
 failed=0
-for dir in "$here"/*/ "$here/../tests/api/" "$here/../tests/libc/" "$here/../tests/host/"; do
+for dir in "$here"/*/ "$here/../tests/api/" "$here/../tests/audio/" "$here/../tests/libc/" "$here/../tests/host/"; do
     [ -f "$dir/main.c" ] || continue
     name=$(basename "$dir")
     set -- "$dir" -o "$out/$name.wasm"
@@ -36,7 +36,10 @@ for dir in "$here"/*/ "$here/../tests/api/" "$here/../tests/libc/" "$here/../tes
         continue
     fi
     [ "$name" != host ] || continue
-    if [ -n "$mock" ] && ! bun "$here/../tests/mock-host.ts" "$out/$name.wasm" --quiet; then
+    expect=
+    [ ! -f "$dir/expected.txt" ] || expect="--expect $dir/expected.txt" # tests/audio: the calls it must make
+    # shellcheck disable=SC2086
+    if [ -n "$mock" ] && ! bun "$here/../tests/mock-host.ts" "$out/$name.wasm" --quiet $expect; then
         failed=1
     fi
 done

@@ -1,0 +1,1 @@
+{ "id": "audio-wrappers", "name": "Audio wrappers", "lang": "c", "version": "0.0.1", "permissions": ["audio"] }

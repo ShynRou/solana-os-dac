@@ -205,27 +205,29 @@ void on_start(void)
         // the rest of the module: controls, chords, transport, timelines
         T(audio_pressure(0, 0.4f, 0)); T(audio_note_pressure(nh, 0.6f, 0)); T(audio_midi(0x90, 60, 100, 0));
         T(audio_program(0, 1, sy)); T(audio_mute(0, 1, 0)); T(audio_level(0, 0.8f, 0));
-        T(audio_nrpn(0, 1, 40)); T(audio_rpn(0, 0, 12)); T(audio_map_cc(0, 16, "vibrato_rate", 0.1f, 12));
-        T(audio_pressure_target(0, "cutoff", 0.5f)); T(audio_mpe(1, 15)); T(audio_mpe(0, 0));
+        T(audio_nrpn(0, AUDIO_NRPN_PULSE_WIDTH, 40)); T(audio_rpn(0, AUDIO_RPN_BEND_RANGE, 12));
+        T(audio_map_cc(0, 16, AUDIO_PARAM_VIBRATO_RATE, 0.1f, 12));
+        T(audio_pressure_target(0, AUDIO_PARAM_CUTOFF, 0.5f)); T(audio_mpe(1, 15)); T(audio_mpe_off());
         const int triad[3] = {60, 64, 67};
         int32_t ch_h[3];
         T(audio_chord(0, triad, 3, 100, 0, 30, ch_h)); T(audio_chord_off(ch_h, 3, 500));
-        T(audio_transport_run(0)); T(audio_transport_run(1)); T(audio_transport_rewind()); T(audio_transport_stop());
-        T(audio_tempo(150, "now"));
-        audio_item_param ip[] = {{"cutoff", 0.4f}, {"pan", -0.3f}};
-        audio_item items[] = {
-            {.tick = 0, .kind = AUDIO_ITEM_NOTE, .notes = {36}, .velocity = 110, .length = 480, .params = ip, .n_params = 2},
-            {.tick = 960, .kind = AUDIO_ITEM_NOTE, .notes = {60, 64, 67}, .n_notes = 3, .length = 960,
-             .mode = AUDIO_MODE_ARP, .step = 240, .id = 1},
-            {.tick = 960, .kind = AUDIO_ITEM_PARAM, .param = "cutoff", .amount = 0.8f, .ref = 1},
-            {.tick = 1920, .kind = AUDIO_ITEM_CC, .controller = 74, .value = 90},
-            {.tick = 1920, .kind = AUDIO_ITEM_BEND, .amount = 0.5f},
-            {.tick = 2400, .kind = AUDIO_ITEM_PRESSURE, .amount = 0.3f},
-            {.tick = 2880, .kind = AUDIO_ITEM_PROGRAM, .value = 2},
-        };
-        audio_edit ed = {.at = 3840, .quant = "bar", .trim = 1};
+        T(audio_transport_run(0)); T(audio_transport_run(1)); T(audio_transport_reset()); T(audio_transport_stop());
+        T(audio_tempo(150, AUDIO_QUANT_NOW));
+        audio_param_value ip[] = {{AUDIO_PARAM_CUTOFF, 0.4f}, {AUDIO_PARAM_PAN, -0.3f}};
+        audio_item items[7];
+        items[0] = audio_item_note(0, 36, 110, 480); items[0].params = ip; items[0].n_params = 2;
+        items[1] = audio_item_chord(960, triad, 3, 100, 960); items[1].mode = AUDIO_MODE_ARP; items[1].step = 240; items[1].id = 1;
+        items[2] = audio_item_param(960, AUDIO_PARAM_CUTOFF, 0.8f); items[2].ref = 1;
+        items[3] = audio_item_cc(1920, AUDIO_CC_CUTOFF, 90);
+        items[4] = audio_item_bend(1920, 0.5f);
+        items[5] = audio_item_pressure(2400, 0.3f);
+        items[6] = audio_item_program(2880, 2);
+        audio_edit_opts ed = {.at = 3840, .quant = AUDIO_QUANT_BAR, .trim = 1};
         T(audio_insert(0, items, 7, &ed)); T(audio_update(0, 3840, 7680, items, 7, &ed));
-        T(audio_delete(0, 3840, 7680, NULL)); T(audio_stop_at(0, &ed)); T(audio_stop_at(-1, NULL));
+        T(audio_delete(0, 3840, 7680, NULL)); T(audio_timeline_stop(0, &ed)); T(audio_timeline_stop(-1, NULL));
+        audio_synth_opts so2 = {.wave = audio_wave_name(AUDIO_WAVE_SQUARE)};
+        audio_channel_config cc2[1] = {{.channel = 0, .synth = so2}};
+        T(audio_synth_set(sy, &so2)); T(audio_configure(cc2, 1));
         T(ui_width()); T(ui_height());
     }
 

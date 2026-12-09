@@ -894,93 +894,200 @@ int led_off(void);
 
 ### `audio` (permission `audio`, Solana OS 2.2.0, [Lua](LUA_API.md#audio-permission-audio-solana-os-220))
 
+Every call of the Lua `audio` module has a typed wrapper, so a whole music app (synths and
+banks, live notes, timelines, the tick clock, songs, per-channel mute and level) can be
+written in C without a raw id or a string key anywhere but a file name. Functions and
+fields marked *after 2.5.1* need a firmware newer than 2.5.1 (the `audio` features listed
+under "Unreleased" in `CHANGELOG.md`); on an older badge they return `BADGE_ERR`. A call
+that the engine refuses, or a bad argument (a channel outside 0..15, an unknown parameter),
+returns `BADGE_ERR` with the reason in `badge_error()` (`"full"`, `"out of audio memory"`).
+No ABI change: these are `badge.h` functions over `sos_global("audio.*")`.
+
+**Set-up, synths, banks** (from 2.2.0)
+
 ```c
 typedef badge_obj audio_song;
 typedef struct { float attack_ms, decay_ms, sustain, release_ms; } audio_adsr;
-typedef struct { float cutoff, res, env; } audio_filter;
-typedef struct { float rate, vibrato, tremolo, cutoff, delay_ms; } audio_lfo;
+typedef enum { AUDIO_FILTER_LOWPASS, AUDIO_FILTER_TILT } audio_filter_mode;
+typedef struct { float cutoff, res, env;
+                 audio_filter_mode mode; float tilt, key_track; } audio_filter;     // mode, tilt, key_track: after 2.5.1
+typedef struct { float rate, vibrato, tremolo, cutoff, delay_ms, phase; } audio_lfo; // phase: after 2.5.1
+typedef struct { float ratio, depth; } audio_fm;                                     // after 2.5.1
 typedef struct { const char *wave, *noise; float pw; int voices, legato;   // zero / NULL: the default
                  const audio_adsr *adsr; const audio_filter *filter; const audio_lfo *lfo;
-                 float volume, pan, detune, portamento; } audio_synth_opts;
+                 float volume, pan, detune, portamento;
+                 int reserve, bits, echo; const audio_fm *fm; } audio_synth_opts;   // the last four: after 2.5.1
 typedef struct { const char *file; int root, key_lo, key_hi; const audio_adsr *adsr;
                  int loop_start, loop_end; } audio_sample;
-typedef struct { float cpu, peak_cpu; int32_t underruns, dropped_events, voices_active, pool_used,
-                 pool_free, rate, channels, stale, ignored, latency; int running, dac_awake; } audio_stats_t;
-typedef struct { int32_t ppqn, beat, bar; float bpm; } audio_grid_t;
 
 int audio_available(void);                     // 1 when a DAC is fitted; without one every call is a no-op
 int audio_init(int rate, int channels);        // optional: 22050, 32000 (default), 48000; 1 or 2
 int audio_reset(void);
 int audio_synth_new(const audio_synth_opts *o);              // a handle, or BADGE_ERR
+int audio_synth_set(int synth, const audio_synth_opts *o);   // notes started afterwards
 int audio_bank_new(const audio_sample *s, int n);            // a handle, or BADGE_ERR (badge_error())
 int audio_bank_add(int bank, const audio_sample *s);
 int audio_assign(int channel, int synth_or_bank);            // channels 0..15
+int audio_program(int bank_msb, int program, int synth_or_bank);   // what a program change selects
+int audio_volume(float v);                                   // 0..1
+```
+
+Names are enums with a function that gives the engine's string, so a typo is a compile error:
+
+```c
+typedef enum { AUDIO_WAVE_SINE, AUDIO_WAVE_PULSE, AUDIO_WAVE_SAW, AUDIO_WAVE_TRIANGLE,
+               AUDIO_WAVE_NOISE, AUDIO_WAVE_SQUARE } audio_wave;
+typedef enum { AUDIO_NOISE_WHITE, AUDIO_NOISE_PINK, AUDIO_NOISE_BROWN,
+               AUDIO_NOISE_METALLIC, AUDIO_NOISE_DIGITAL } audio_noise;
+typedef enum { AUDIO_PARAM_VOLUME, AUDIO_PARAM_PAN, AUDIO_PARAM_CUTOFF, AUDIO_PARAM_RESONANCE,
+               AUDIO_PARAM_ATTACK, ..., AUDIO_PARAM_BITS, AUDIO_PARAM_ECHO } audio_param_t;   // the 22 names
+const char *audio_wave_name(audio_wave w);     // "saw": .wave = audio_wave_name(AUDIO_WAVE_SAW)
+const char *audio_noise_name(audio_noise n);
+const char *audio_param_name(audio_param_t p); // "cutoff": for audio_param() and audio_note_param()
+// AUDIO_CC_CUTOFF, AUDIO_CC_PAN, ... (controller numbers); AUDIO_NRPN_PULSE_WIDTH, ...; AUDIO_RPN_BEND_RANGE, ...
+```
+
+**Live notes and controllers** (a delay is milliseconds from the call, 0 plays at the next block)
+
+```c
+typedef struct { audio_param_t param; float value; } audio_param_value;
+
 int32_t audio_note_on(int channel, int note, int velocity, int delay_ms);   // a note handle, or BADGE_ERR
+int32_t audio_note_on_with(int channel, int note, int velocity, int delay_ms,
+                           const audio_param_value *params, int n);         // up to 8 params from the first sample
 int audio_note_off(int32_t handle, int delay_ms);
 int audio_note_off_ch(int channel, int note, int delay_ms);
-int audio_cc(int channel, int controller, int value, int delay_ms);
-int audio_bend(int channel, float amount);                   // -1..1
-int audio_param(int channel, const char *name, float value, int delay_ms);
+int audio_chord(int channel, const int *notes, int n, int velocity, int delay_ms, int strum_ms,
+                int32_t *handles);                                          // n notes (1..24); handles[i] is 0 if one didn't start
+int audio_chord_off(const int32_t *handles, int n, int delay_ms);
+int audio_cc(int channel, int controller, int value, int delay_ms);         // AUDIO_CC_*
+int audio_bend(int channel, float amount);                                  // -1..1
+int audio_pressure(int channel, float amount, int delay_ms);                // aftertouch 0..1
+int audio_midi(int status, int data1, int data2, int delay_ms);             // a raw message
+int audio_param(int channel, const char *name, float value, int delay_ms);  // audio_param_name(AUDIO_PARAM_CUTOFF)
 int audio_note_param(int32_t handle, const char *name, float value, int delay_ms);
-int audio_note_ramp(int32_t handle, const char *name, float value, int ms);
+int audio_note_ramp(int32_t handle, const char *name, float value, int ms); // a sweep the mixer computes
 int audio_note_bend(int32_t handle, float semitones);
+int audio_note_pressure(int32_t handle, float amount, int delay_ms);
+int audio_nrpn(int channel, int lsb, int value);                            // AUDIO_NRPN_*, value to 16383
+int audio_rpn(int channel, int rpn, int value);                             // AUDIO_RPN_*
+int audio_map_cc(int channel, int cc, audio_param_t param, float lo, float hi);
+int audio_pressure_target(int channel, audio_param_t param, float amount);
+int audio_mpe(int first, int last);  int audio_mpe_off(void);               // each note its own channel
 int audio_all_off(int kill);
-int audio_volume(float v);                                   // 0..1
+int audio_stop(int channel);                                                // 0..15, or -1: every channel and the song
+```
+
+**Channels** (after 2.5.1)
+
+```c
+int audio_mute(int channel, int muted, int delay_ms);   // a flag apart from the level: the timeline keeps running
+int audio_level(int channel, float level, int delay_ms);   // 0..1 as a slider shows it (gain = level^2), smoothed over 5 ms
+typedef struct { int channel; audio_synth_opts synth; } audio_channel_config;
+int audio_configure(const audio_channel_config *c, int n);   // 1..16 channels, atomic: a new instrument each, the clock runs on
+```
+
+`audio_configure` is the live patch change: the channels' sounding notes fade over 2 ms, their
+controllers reset, queued timeline items stay and play with the new instrument. It makes no
+handles, so it can be called as often as the patches change.
+
+**The clock** (the default grid is 960 ppqn in 4/4 at 120 BPM: a beat is 960 ticks, a bar 3840)
+
+```c
+typedef int32_t audio_quant;   // a tick count (> 0), or:
+enum { AUDIO_QUANT_NOW = 0, AUDIO_QUANT_TICK = -1, AUDIO_QUANT_BEAT = -2, AUDIO_QUANT_BAR = -3 };
+typedef enum { AUDIO_RUN_KEEP, AUDIO_RUN_START, AUDIO_RUN_STOP } audio_run;
+typedef struct { float bpm; int ppqn, beats; audio_quant quant; audio_run run; int reset; } audio_transport_opts;
+typedef struct { int32_t ppqn, beat, bar; float bpm; } audio_grid_t;
+
+int audio_transport(float bpm, int ppqn, int beats);        // 0 keeps ppqn / beats (from 2.2.0)
+int32_t audio_transport_set(const audio_transport_opts *o); // reset, then tempo, then run; the tick a tempo change applies at, or BADGE_ERR
+int32_t audio_tempo(float bpm, audio_quant quant);          // a tempo change alone; AUDIO_QUANT_NOW keeps the clock continuous
+int audio_transport_run(int run);                           // freeze (0) or resume (1): timelines freeze with the clock
+int audio_transport_reset(void);                            // the playhead to 0, timelines cleared
+int audio_transport_stop(void);                             // the same, in the old spelling
+int audio_grid(audio_grid_t *g);
+int32_t audio_clock(void);                                  // the tick being rendered
+int32_t audio_heard(void);                                  // the tick at the jack
+```
+
+`run` and `reset` are after 2.5.1; `bpm` 0 keeps the tempo, so `{.run = AUDIO_RUN_STOP}` only freezes.
+
+**Timelines.** Each channel has a timeline of scheduled items the mixer plays on time. An item is
+an `audio_item`, built with a constructor that names what it is; edits land on a `quant` boundary
+(the first one after the mixer's lock point), so streaming music is "write the next bar before it
+starts". The timelines hold 1,024 items in all and an edit at most 256 (`AUDIO_EDIT_ITEMS`); an
+edit that doesn't fit is refused whole (`"full"`).
+
+```c
+typedef enum { AUDIO_ITEM_NOTE, AUDIO_ITEM_CC, AUDIO_ITEM_BEND, AUDIO_ITEM_PRESSURE,
+               AUDIO_ITEM_PROGRAM, AUDIO_ITEM_PARAM } audio_item_kind;
+typedef enum { AUDIO_MODE_CHORD, AUDIO_MODE_ARP, AUDIO_MODE_SLIDE } audio_note_mode;
+typedef struct { int32_t tick; audio_item_kind kind; int notes[4]; int n_notes; int velocity, length;
+                 audio_note_mode mode; int step; const audio_param_value *params; int n_params;
+                 int controller, value; float amount; audio_param_t param; int id, ref; } audio_item;
+typedef struct { int32_t at; audio_quant quant; int trim, kill, reset; } audio_edit_opts;   // all zero: next block
+
+audio_item audio_item_note(int32_t tick, int note, int velocity, int length);        // length in ticks
+audio_item audio_item_chord(int32_t tick, const int *notes, int n, int velocity, int length);   // up to 4 notes
+audio_item audio_item_cc(int32_t tick, int controller, int value);
+audio_item audio_item_bend(int32_t tick, float amount);
+audio_item audio_item_pressure(int32_t tick, float amount);
+audio_item audio_item_program(int32_t tick, int program);
+audio_item audio_item_param(int32_t tick, audio_param_t param, float value);
+
+int32_t audio_insert(int channel, const audio_item *items, int n, const audio_edit_opts *o);   // item ticks count from the returned tick
+int32_t audio_update(int channel, int32_t from, int32_t to, const audio_item *items, int n,
+                     const audio_edit_opts *o);                    // replaces what starts in [from, to); ticks absolute
+int32_t audio_delete(int channel, int32_t from, int32_t to, const audio_edit_opts *o);
+int32_t audio_timeline_stop(int channel, const audio_edit_opts *o);   // 0..15, or -1 for all; .quant, .kill, .reset
+```
+
+Each returns the tick the edit applies at, or `BADGE_ERR`. Set the optional fields on the item
+you built: `.mode = AUDIO_MODE_ARP, .step = 240` for an arpeggio (one node, the engine expands
+it), `.params` / `.n_params` for up to 11 parameters on a note, `.id = 1` on a note and `.ref = 1`
+on a later item (a bend in semitones, a parameter) to change that note only. The `params`
+array and `notes` are read until the call returns, so a local array is fine.
+
+```c
+audio_item bar[3];
+bar[0] = audio_item_note(0, 36, 110, 480);        bar[0].id = 1;
+bar[1] = audio_item_param(960, AUDIO_PARAM_CUTOFF, 0.8f);  bar[1].ref = 1;   // sweeps that note
+bar[2] = audio_item_chord(1920, (int[]){60, 64, 67}, 3, 100, 960);  bar[2].mode = AUDIO_MODE_ARP;  bar[2].step = 240;
+int32_t at = audio_insert(0, bar, 3, &(audio_edit_opts){.quant = AUDIO_QUANT_BAR});
+audio_delete(0, at, at + 3840, &(audio_edit_opts){.quant = AUDIO_QUANT_BEAT});
+```
+
+**Songs** (a bundled Standard MIDI file; its channels are the engine's channels, so assign them first)
+
+```c
 audio_song audio_song_load(const char *path);                // {0} and badge_error() when it won't load
 int audio_song_play(audio_song s, int loop, float tempo);    // tempo 1.0: the file's own
 int audio_song_pause(audio_song s);
-int audio_song_stop(audio_song s);
-int audio_stop(int channel);                                 // 0..15, or -1 for every channel and the song
-int audio_transport(float bpm, int ppqn, int beats);          // 0 keeps ppqn / beats; the default is 960 ppqn, 4 beats
-int audio_grid(audio_grid_t *g);
-int32_t audio_clock(void);                                   // the tick being rendered
-int32_t audio_heard(void);                                   // the tick at the jack
-int audio_stats(audio_stats_t *s);
-
-// 2.6.0: the rest of the module
-int audio_pressure(int channel, float amount, int delay_ms);                  // channel pressure 0..1
-int audio_note_pressure(int32_t handle, float amount, int delay_ms);          // polyphonic aftertouch
-int audio_midi(int status, int data1, int data2, int delay_ms);               // a raw message: 0x90 | ch, note, velocity
-int audio_program(int bank_msb, int program, int synth_or_bank);              // what a song's program change selects
-int audio_mute(int channel, int muted, int delay_ms);                         // a flag apart from the volume
-int audio_level(int channel, float level, int delay_ms);                      // 0..1, the gain is its square
-int audio_nrpn(int channel, int lsb, int value);                              // NRPN MSB 1, LSB lsb, to 16383
-int audio_rpn(int channel, int number, int value);
-int audio_map_cc(int channel, int cc, const char *name, float lo, float hi);
-int audio_pressure_target(int channel, const char *name, float amount);
-int audio_mpe(int first, int last);                                           // audio_mpe(0, 0) ends it
-int audio_chord(int channel, const int *notes, int n, int velocity, int delay_ms, int strum_ms, int32_t *handles);
-int audio_chord_off(const int32_t *handles, int n, int delay_ms);             // releases what audio_chord started
-int audio_transport_run(int run);                                             // 0 freezes the clock, 1 resumes
-int audio_transport_stop(void);                                               // clock to 0, every timeline cleared
-int audio_transport_rewind(void);                                             // playhead to 0, timelines stay
-int32_t audio_tempo(float bpm, const char *quant);                            // the tick it applies at, or BADGE_ERR
-int32_t audio_insert(int channel, const audio_item *items, int n, const audio_edit *opts);
-int32_t audio_update(int channel, int32_t from, int32_t to, const audio_item *items, int n, const audio_edit *opts);
-int32_t audio_delete(int channel, int32_t from, int32_t to, const audio_edit *opts);
-int32_t audio_stop_at(int channel, const audio_edit *opts);                   // a timeline at a boundary; -1: every one
+int audio_song_stop(audio_song s);                           // and back to the start
+typedef struct { int loop; float tempo; int ignore_song_tempo; audio_quant quant; } audio_song_opts;
+int32_t audio_song_start(audio_song s, const audio_song_opts *o);   // on a quant; the tick it starts at
+int32_t audio_song_pause_at(audio_song s, audio_quant quant);
+int32_t audio_song_stop_at(audio_song s, audio_quant quant);
 ```
 
-These wrap the Lua module call for call (the Lua page has the behaviour, limits and
-parameter names). A song is an object, as in `ui`; synths, banks and notes are plain
-integers. Timelines take an array of `audio_item` (one node each: `AUDIO_ITEM_NOTE`,
-`_CC`, `_BEND`, `_PRESSURE`, `_PROGRAM`, `_PARAM`; designated initializers keep them
-readable) and an `audio_edit` (`at`, `quant`, `trim`, `kill`, `reset`):
+**Stats**
 
 ```c
-audio_item_param bright[] = {{"cutoff", 0.4f}};
-audio_item bar[] = {
-    {.tick = 0,    .kind = AUDIO_ITEM_NOTE, .notes = {36}, .velocity = 110, .length = 480, .params = bright, .n_params = 1},
-    {.tick = 960,  .kind = AUDIO_ITEM_NOTE, .notes = {60, 64, 67}, .n_notes = 3, .length = 960, .mode = AUDIO_MODE_ARP, .step = 240},
-    {.tick = 1920, .kind = AUDIO_ITEM_CC,   .controller = 74, .value = 90},
-};
-audio_grid_t g; audio_grid(&g);
-audio_insert(0, bar, 3, &(audio_edit){.at = (audio_clock() / g.bar + 2) * g.bar, .quant = "bar"});
+typedef struct { float cpu, peak_cpu; int32_t underruns, dropped_events, voices_active, pool_used,
+                 pool_free, rate, channels, stale, ignored, latency; int running, dac_awake;
+                 // after 2.5.1 (0 before):
+                 int32_t ramps_dropped, tl_rejected, tl_late, timeline_free, timeline_size,
+                         voices_stolen, echo_dropped, clipped; int transport_running; } audio_stats_t;
+int audio_stats(audio_stats_t *s);
 ```
 
-Only `audio.synth_set`, `audio.configure` and the song's `quant` options have no wrapper (the raw ABI
-reaches them: `sos_global("audio.configure")`). A complete app in C and the same in Lua:
-`apps/audio-test-c` and `apps/audio-test-lua`.
+The Lua page has the behaviour, limits and parameter ranges. Complete apps: a test bench in
+C and in Lua (`apps/audio-test-c`, `apps/audio-test-lua`), and `sdk/c/examples/groove`, a
+pattern player that keeps two bars queued on three timelines with `audio_insert`, changes
+tempo with `audio_tempo`, mutes with `audio_mute`, freezes the clock with
+`audio_transport_run` and sets its patches with `audio_configure`.
+`sdk/c/tests/audio` checks, on the mock host, the exact tables every wrapper sends.
 
 ### `timer` ([Lua](LUA_API.md#timer))
 
@@ -1630,7 +1737,8 @@ More in `sdk/c/examples/`: `hello` (labels, keys, a timer), `starfield` (a game 
 frame at a time with `ui_canvas_blit` and `sys_keys`), `tally` (storage), `sol-price`
 (`http` with a callback), `ping` (`mesh_send` and `on_mesh`), `sketch` (a canvas and a
 bundled PNG) and `gameboy` (a Game Boy and Game Boy Color emulator: `ui_frame`, `files`,
-`sys_tick`; "Heavy apps and emulators"). `sh sdk/c/examples/build.sh` builds them all.
+`sys_tick`; "Heavy apps and emulators") and `groove` (a pattern player on the `audio` timelines).
+`sh sdk/c/examples/build.sh` builds them all.
 
 ## Develop and publish
 

@@ -18,11 +18,6 @@ site changes that came with them live in the parent repository.
   a hung app or one that takes CANCEL can't stop it. Lua and C apps are told to stop at their next
   instruction or import (`os_app_t.on_abort`); if the OS task itself doesn't answer within 3 s the badge
   restarts. Not while a firmware update holds the app. Host test: `make -C main/core/tests/forceclose test`.
-- **More C audio wrappers** (`sdk/c/include/badge.h`): `audio_chord`, the timelines (`audio_insert`,
-  `audio_update`, `audio_delete`, `audio_stop_at` with `audio_item` / `audio_edit`), `audio_tempo`,
-  `audio_transport_run` / `_stop` / `_rewind`, `audio_pressure`, `audio_note_pressure`, `audio_midi`,
-  `audio_program`, `audio_mute`, `audio_level`, `audio_nrpn`, `audio_rpn`, `audio_map_cc`,
-  `audio_pressure_target` and `audio_mpe`; the API probe and the mock host cover them.
 - **Audio engine default PPQN is 960** (was 480; `components/audio`, `docs/LUA_API.md`, `sdk/c`): a beat is
   960 ticks, a 16th is 240 and a bar in 4/4 is 3840, so a 256th note is a whole 15 ticks. Tick values an app
   wrote for the old grid (item ticks, lengths, `echo`, `step`, bar math) now mean half the time; an app that
@@ -51,6 +46,16 @@ site changes that came with them live in the parent repository.
 - **`audio_*` in `sdk/c/include/badge.h`** (docs/C_API.md "audio"): C wrappers over the Lua
   `audio` module (synths, banks, notes, songs, clock, stats); the mock host and the
   API probe cover them.
+- **Every other `audio` call in C** (`sdk/c/include/badge.h`, docs/C_API.md "audio"): typed wrappers for
+  timelines (`audio_insert`, `audio_update`, `audio_delete`, `audio_timeline_stop` with `audio_item`
+  constructors and `audio_edit_opts`), `audio_configure`, `audio_mute`, `audio_level`, the transport
+  (`audio_transport_set`, `audio_tempo`, `audio_transport_run`, `audio_transport_reset`), songs with a quant,
+  chords, `audio_note_on_with`, aftertouch, raw MIDI, NRPN, RPN, CC maps and MPE; enums for waves, noises,
+  parameters and controllers; the synth, filter, LFO and stats structs gained the new fields (appended, so
+  existing code compiles unchanged). These replace the first string-based timeline and transport wrappers
+  (`audio_edit`, `audio_stop_at`, `audio_transport_rewind`, `audio_tempo(bpm, "bar")`, string parameter names
+  in `audio_map_cc` and `audio_pressure_target`), which were never released. No ABI change. New example `sdk/c/examples/groove`; `sdk/c/tests/audio`
+  and `mock-host.ts --expect` check the tables each wrapper sends.
 
 ## 2.5.1 (2026-11-25)
 
