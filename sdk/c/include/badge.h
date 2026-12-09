@@ -2376,7 +2376,7 @@ typedef enum {
 // One node of a channel's timeline. Build one with the audio_item_*() functions below, then
 // set the optional fields (.mode, .step, .params, .id, .ref) on it.
 typedef struct {
-    int32_t tick;                    // audio_insert: from the edit's tick; audio_update: absolute
+    int32_t tick;                    // from the edit's start: audio_insert's returned tick, audio_update's `from`
     audio_item_kind kind;
     int notes[AUDIO_ITEM_NOTES];     // AUDIO_ITEM_NOTE: 1..4 notes
     int n_notes;
@@ -2560,7 +2560,8 @@ static inline int32_t audio_insert(int channel, const audio_item *items, int n, 
     return badge__call_tick(3);
 }
 
-// Replaces what starts in [from, to) with items (ticks absolute). Returns the tick it applied at.
+// Replaces what starts in [from, to) with items. Item ticks count from `from` (not absolute: the engine adds `from`,
+// so an item at tick 0 starts at `from`). Returns the tick it applied at.
 static inline int32_t audio_update(int channel, int32_t from, int32_t to, const audio_item *items, int n,
                                    const audio_edit_opts *o)
 {

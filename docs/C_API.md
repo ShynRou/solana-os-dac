@@ -1038,12 +1038,14 @@ audio_item audio_item_param(int32_t tick, audio_param_t param, float value);
 
 int32_t audio_insert(int channel, const audio_item *items, int n, const audio_edit_opts *o);   // item ticks count from the returned tick
 int32_t audio_update(int channel, int32_t from, int32_t to, const audio_item *items, int n,
-                     const audio_edit_opts *o);                    // replaces what starts in [from, to); ticks absolute
+                     const audio_edit_opts *o);                    // replaces what starts in [from, to); item ticks count from `from`
 int32_t audio_delete(int channel, int32_t from, int32_t to, const audio_edit_opts *o);
 int32_t audio_timeline_stop(int channel, const audio_edit_opts *o);   // 0..15, or -1 for all; .quant, .kill, .reset
 ```
 
-Each returns the tick the edit applies at, or `BADGE_ERR`. Set the optional fields on the item
+Item ticks count from the edit's start: for `audio_insert` the tick it returns, for `audio_update` its `from` (the Lua
+`audio.update` is the same; an absolute tick there lands `from` ticks too late and leaves the items queued until the clock
+reaches them). Each returns the tick the edit applies at, or `BADGE_ERR`. Set the optional fields on the item
 you built: `.mode = AUDIO_MODE_ARP, .step = 240` for an arpeggio (one node, the engine expands
 it), `.params` / `.n_params` for up to 11 parameters on a note, `.id = 1` on a note and `.ref = 1`
 on a later item (a bend in semitones, a parameter) to change that note only. The `params`
