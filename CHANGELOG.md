@@ -8,6 +8,9 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Auto-dim pauses while an app is open** (`main/core/os.c`): the screen only dims on the launcher.
+  Every app switch (including a force close) restores the screen and restarts the idle count.
+
 - **Fullscreen apps** (`main/core/os.c`, `main/lua/`, `docs/LUA_API.md`, `docs/C_API.md`): an app's
   `app.json` can say `"fullscreen": true` to get the whole 320 x 240 display with the status bar
   hidden. `ui.W` / `ui.H` (Lua) and `ui_width()` / `ui_height()` (C, new; `UI_FULL_W` / `UI_FULL_H`)
