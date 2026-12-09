@@ -473,6 +473,7 @@ int lh_code_load(lua_State *L, lh_t *s, const char *rel);
 // on_start. Raises on failure.
 void lw_boot(lua_State *L, lh_t *s);
 void lw_close(lh_t *s);             // after lua_close: the module and WAMR go
+void lw_abort(struct lw *w);        // force close (any task, no locks), lua_wasm.c
 // lua_img.c: sos_blit. Protected: canvas handle at 1, an lh_blit_t at 2;
 // pushes 0, or -1 when 1 isn't a canvas.
 typedef struct {
