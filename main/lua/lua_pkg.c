@@ -332,6 +332,7 @@ bool lua_pkg_parse(const char *json, const char *want_id, lua_pkg_t *out)
                  ? (int)files->valuedouble : 0;
     out->files_size = cJSON_IsNumber(bytes) && bytes->valuedouble > 0 && bytes->valuedouble <= LUA_PKG_FILES_TOTAL
                       ? (int32_t)bytes->valuedouble : 0;
+    out->fullscreen = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "fullscreen"));
     out->temp = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "temp"));
     const cJSON *exp = cJSON_GetObjectItemCaseSensitive(m, "expires");
     out->expires = cJSON_IsNumber(exp) ? (int64_t)exp->valuedouble : 0;

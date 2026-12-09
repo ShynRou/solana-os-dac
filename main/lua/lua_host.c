@@ -242,6 +242,12 @@ static void step_hook(lua_State *L, lua_Debug *ar)
 {
     lh_t *s = lh_get(L);
     s->steps += LH_HOOK_EVERY;
+    if (s->abort_req) {
+        if (!s->kill_msg[0]) {
+            strlcpy(s->kill_msg, "Force-closed", sizeof(s->kill_msg));
+        }
+        over_budget(L, 0);
+    }
     // A service (2.3.0) also has a second of wall-clock time per callback:
     // work a VM instruction starts in C (string.rep of a big string, a long
     // concatenation) isn't counted as instructions.
@@ -294,7 +300,7 @@ static void show_error(lh_t *s, const char *title, const char *msg)
     lv_obj_set_pos(t, 12, 14);
     lv_obj_t *n = ui_label(a, &sol_mono_12, COL_DIM, s->pkg.name);
     lv_obj_set_pos(n, 12, 42);
-    lv_obj_t *p = ui_panel(a, 8, 62, OS_ROOT_W - 16, OS_ROOT_H - 62 - UI_HINT_H - 8);
+    lv_obj_t *p = ui_panel(a, 8, 62, OS_ROOT_W - 16, os_root_h() - 62 - UI_HINT_H - 8);
     lv_obj_t *m = ui_label(p, &sol_mono_12, COL_TEXT, msg);
     lv_obj_set_width(m, OS_ROOT_W - 30);
     lv_label_set_long_mode(m, LV_LABEL_LONG_MODE_WRAP);
@@ -1011,9 +1017,10 @@ static void host_enter(lv_obj_t *root)
     bool busy = s_busy;
     xSemaphoreGive(lh_mx);
 
+    os_set_fullscreen(pkg.fullscreen);      // before anything is sized: ui.H and UI_H follow
     lv_obj_t *area = lv_obj_create(root);
     lv_obj_remove_style_all(area);
-    lv_obj_set_size(area, OS_ROOT_W, OS_ROOT_H);
+    lv_obj_set_size(area, OS_ROOT_W, os_root_h());
     lv_obj_set_style_bg_opa(area, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_color(area, ui_col(COL_BG), 0);
     lv_obj_set_scrollable(area, false);
@@ -1091,6 +1098,24 @@ static void host_exit(void)
     lh_led_off();
 }
 
+// SELECT + CANCEL held 5 s (os.h on_abort): timer task, nothing blocks. The app's task sees the
+// flags at its next instruction, import or blocking wait; the OS then closes it as for HOME.
+static void host_abort(void)
+{
+    if (xSemaphoreTake(lh_mx, pdMS_TO_TICKS(100)) != pdTRUE) {
+        return;
+    }
+    lh_t *s = lh_cur;
+    if (s && !s->finished) {
+        s->abort_req = true;
+        s->quit = true;
+        if (s->wasm) {
+            lw_abort(s->wasm);
+        }
+    }
+    xSemaphoreGive(lh_mx);
+}
+
 static bool host_key(os_key_t key, bool repeat)
 {
     lh_t *s = lh_cur;
@@ -1144,6 +1169,7 @@ const os_app_t lua_host_app = {
     .on_exit = host_exit,
     .on_key = host_key,
     .on_key_up = host_key_up,
+    .on_abort = host_abort,
 };
 
 bool lua_host_launch(const char *id)

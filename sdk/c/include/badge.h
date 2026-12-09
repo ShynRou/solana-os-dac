@@ -92,6 +92,8 @@ static inline const char *key_name(int32_t k)
 
 #define UI_W 320 // the app area below the status bar
 #define UI_H 218
+#define UI_FULL_W 320 // the app area of an app with "fullscreen": true in app.json: the whole display
+#define UI_FULL_H 240
 #define LED_COUNT 8 // 0..5 across the top, 6..7 on the right edge
 
 // ============================================================================
@@ -969,6 +971,23 @@ static inline int ui_qr_text(ui_obj q, const char *text)
     return ui_label_text(q, text); // the same method name
 }
 
+// The app area's size now: UI_W x UI_H, or UI_FULL_W x UI_FULL_H when app.json says "fullscreen": true.
+static inline int ui_width(void)
+{
+    badge__fn("ui.W");
+    int v = sos_to_int(-1);
+    sos_pop(1);
+    return v;
+}
+
+static inline int ui_height(void)
+{
+    badge__fn("ui.H");
+    int v = sos_to_int(-1);
+    sos_pop(1);
+    return v;
+}
+
 static inline int ui_hint(const char *text) // pinned to the bottom (16 px)
 {
     badge__fn("ui.hint");
@@ -1804,6 +1823,390 @@ static inline int audio_stats(audio_stats_t *s)
     s->dac_awake = badge_field_bool(t, "dac_awake");
     sos_pop(1);
     return 0;
+}
+
+// ---- more of the channel and note controls --------------------------------
+
+static inline int audio_pressure(int channel, float amount, int delay_ms) // channel pressure 0..1
+{
+    badge__fn("audio.pressure");
+    sos_push_int(channel);
+    sos_push_num(amount);
+    sos_push_int(delay_ms);
+    return badge__call_ok(3);
+}
+
+static inline int audio_note_pressure(int32_t handle, float amount, int delay_ms) // polyphonic aftertouch
+{
+    badge__fn("audio.note_pressure");
+    sos_push_int(handle);
+    sos_push_num(amount);
+    sos_push_int(delay_ms);
+    return badge__call_ok(3);
+}
+
+// A raw MIDI message: status (0x90 | channel for a note on), two data bytes.
+static inline int audio_midi(int status, int data1, int data2, int delay_ms)
+{
+    badge__fn("audio.midi");
+    sos_push_int(status);
+    sos_push_int(data1);
+    sos_push_int(data2);
+    sos_push_int(delay_ms);
+    return badge__call_ok(4);
+}
+
+// What a song's program change (bank MSB, program) selects: a synth or bank handle.
+static inline int audio_program(int bank_msb, int program, int synth_or_bank)
+{
+    badge__fn("audio.program");
+    sos_push_int(bank_msb);
+    sos_push_int(program);
+    sos_push_int(synth_or_bank);
+    return badge__call_ok(3);
+}
+
+static inline int audio_mute(int channel, int muted, int delay_ms) // a flag apart from the volume: the timeline keeps running
+{
+    badge__fn("audio.mute");
+    sos_push_int(channel);
+    sos_push_bool(muted);
+    sos_push_int(delay_ms);
+    return badge__call_ok(3);
+}
+
+static inline int audio_level(int channel, float level, int delay_ms) // 0..1 as a slider shows it (the gain is its square)
+{
+    badge__fn("audio.level");
+    sos_push_int(channel);
+    sos_push_num(level);
+    sos_push_int(delay_ms);
+    return badge__call_ok(3);
+}
+
+// NRPN MSB 1, LSB `lsb` (0 wave, 1 pulse width %, ... docs/LUA_API.md), values to 16383.
+static inline int audio_nrpn(int channel, int lsb, int value)
+{
+    badge__fn("audio.nrpn");
+    sos_push_int(channel);
+    sos_push_int(lsb);
+    sos_push_int(value);
+    return badge__call_ok(3);
+}
+
+static inline int audio_rpn(int channel, int number, int value) // 0 bend range in semitones, 1 fine, 2 coarse tuning
+{
+    badge__fn("audio.rpn");
+    sos_push_int(channel);
+    sos_push_int(number);
+    sos_push_int(value);
+    return badge__call_ok(3);
+}
+
+// Controller `cc` moves parameter `name` between lo and hi.
+static inline int audio_map_cc(int channel, int cc, const char *name, float lo, float hi)
+{
+    badge__fn("audio.map_cc");
+    sos_push_int(channel);
+    sos_push_int(cc);
+    sos_push_cstr(name);
+    sos_push_num(lo);
+    sos_push_num(hi);
+    return badge__call_ok(5);
+}
+
+static inline int audio_pressure_target(int channel, const char *name, float amount) // what pressure moves, and how far
+{
+    badge__fn("audio.pressure_target");
+    sos_push_int(channel);
+    sos_push_cstr(name);
+    sos_push_num(amount);
+    return badge__call_ok(3);
+}
+
+// MPE: each note its own channel from `first` to `last`; audio_mpe(0, 0) ends it.
+static inline int audio_mpe(int first, int last)
+{
+    badge__fn("audio.mpe");
+    if (first <= 0 && last <= 0) {
+        sos_push_bool(0);
+    } else {
+        sos_new_table();
+        badge__seti("first", first);
+        badge__seti("last", last);
+    }
+    return badge__call_ok(1);
+}
+
+// Starts up to 24 notes in one call, each strum_ms after the one before. handles (n entries, or NULL)
+// gets each note's handle, 0 for one that could not start. Returns how many started, or BADGE_ERR.
+static inline int audio_chord(int channel, const int *notes, int n, int velocity, int delay_ms, int strum_ms,
+                              int32_t *handles)
+{
+    badge__fn("audio.chord");
+    sos_push_int(channel);
+    sos_new_table();
+    for (int i = 0; i < n; i++) {
+        sos_push_int(notes[i]);
+        sos_seti(-2, i + 1);
+    }
+    sos_push_int(velocity);
+    sos_push_int(delay_ms);
+    sos_push_int(strum_ms);
+    if (badge__call(5, 2)) {
+        return BADGE_ERR;
+    }
+    int started = BADGE_ERR;
+    if (sos_type(-2) == SOS_TABLE) {
+        started = 0;
+        for (int i = 0; i < n; i++) {
+            sos_geti(-2, i + 1);
+            int32_t h = sos_type(-1) == SOS_INT || sos_type(-1) == SOS_NUM ? sos_to_int(-1) : 0;
+            sos_pop(1);
+            started += h != 0;
+            if (handles) {
+                handles[i] = h;
+            }
+        }
+    } else if (sos_type(-1) == SOS_STR) {
+        sos_to_str(-1, badge__err, sizeof badge__err);
+    } else {
+        badge__seterr("failed");
+    }
+    sos_pop(2);
+    return started;
+}
+
+static inline int audio_chord_off(const int32_t *handles, int n, int delay_ms) // releases what audio_chord started
+{
+    int rc = 0;
+    for (int i = 0; i < n; i++) {
+        if (handles[i] && audio_note_off(handles[i], delay_ms)) {
+            rc = BADGE_ERR;
+        }
+    }
+    return rc;
+}
+
+// ---- transport and timelines ------------------------------------------------
+
+static inline int audio_transport_run(int run) // 0 freezes the clock and timelines (notes release), 1 resumes
+{
+    badge__fn("audio.transport");
+    sos_new_table();
+    badge__setb("run", run);
+    return badge__call_ok(1);
+}
+
+static inline int audio_transport_stop(void) // the clock back to 0 and every timeline cleared
+{
+    badge__fn("audio.transport_stop");
+    return badge__call_ok(0);
+}
+
+static inline int audio_transport_rewind(void) // the playhead to 0, running or frozen; timelines stay
+{
+    badge__fn("audio.transport");
+    sos_new_table();
+    badge__setb("reset", 1);
+    return badge__call_ok(1);
+}
+
+// Tempo change that applies at `quant` ("now", "tick", "beat", "bar": NULL is the default, a bar):
+// the tick it applies at, or BADGE_ERR.
+static inline int32_t audio_tempo(float bpm, const char *quant)
+{
+    badge__fn("audio.transport");
+    sos_new_table();
+    badge_set_num("bpm", bpm);
+    badge__sets("quant", quant);
+    return badge__call_handle(1);
+}
+
+enum { AUDIO_ITEM_NOTE, AUDIO_ITEM_CC, AUDIO_ITEM_BEND, AUDIO_ITEM_PRESSURE, AUDIO_ITEM_PROGRAM, AUDIO_ITEM_PARAM };
+enum { AUDIO_MODE_CHORD, AUDIO_MODE_ARP, AUDIO_MODE_SLIDE }; // a NOTE with several notes
+
+typedef struct {
+    const char *name; // a parameter name: "cutoff" "pan" ...
+    float value;
+} audio_item_param;
+
+// One timeline node. Ticks count from the edit's tick (audio_edit.at); the grid is audio_grid().
+// Fields a kind doesn't use stay 0.
+typedef struct {
+    int32_t tick;
+    int kind;                // AUDIO_ITEM_*
+    // NOTE
+    int notes[4];            // 1..4 notes
+    int n_notes;             // 0 is one note, notes[0]
+    int velocity;            // 0 is 100
+    int length;              // ticks
+    int mode;                // AUDIO_MODE_*, with several notes
+    int step;                // ticks between the notes of an ARP or SLIDE (0: the length split evenly)
+    const audio_item_param *params;   // per-note parameters, up to 11
+    int n_params;
+    int id;                  // 1..255: a name for this note inside the edit, that others `ref`
+    int ref;                 // BEND / PARAM: that note only
+    // CC
+    int controller, value;   // CC; value is also the PROGRAM number
+    // BEND (-1..1 of the range; semitones with ref) and PRESSURE (0..1)
+    float amount;
+    // PARAM
+    const char *param;       // the name; its value is `amount`
+} audio_item;
+
+// Where and when an edit lands. quant: "now" "tick" "beat" "bar" or NULL (the default).
+typedef struct {
+    int32_t at;              // the tick item ticks count from (0: the next quant boundary)
+    const char *quant;
+    int trim, kill, reset;   // flags of the Lua options of the same names
+} audio_edit;
+
+static inline void badge__push_audio_item(const audio_item *it)
+{
+    static const char *const kinds[] = {"note", "cc", "bend", "pressure", "program", "param"};
+    static const char *const modes[] = {"chord", "arp", "slide"};
+    int k = it->kind >= 0 && it->kind <= AUDIO_ITEM_PARAM ? it->kind : AUDIO_ITEM_NOTE;
+    sos_new_table();
+    sos_push_int(it->tick);
+    sos_seti(-2, 1);
+    sos_push_cstr(kinds[k]);
+    sos_seti(-2, 2);
+    switch (k) {
+    case AUDIO_ITEM_NOTE:
+        if (it->n_notes > 1) {
+            sos_new_table();
+            for (int i = 0; i < it->n_notes && i < 4; i++) {
+                sos_push_int(it->notes[i]);
+                sos_seti(-2, i + 1);
+            }
+        } else {
+            sos_push_int(it->notes[0]);
+        }
+        sos_seti(-2, 3);
+        sos_push_int(it->velocity ? it->velocity : 100);
+        sos_seti(-2, 4);
+        sos_push_int(it->length);
+        sos_seti(-2, 5);
+        if (it->n_notes > 1 && it->mode > AUDIO_MODE_CHORD && it->mode <= AUDIO_MODE_SLIDE) {
+            badge__sets("mode", modes[it->mode]);
+        }
+        if (it->step) {
+            badge__seti("step", it->step);
+        }
+        if (it->params && it->n_params > 0) {
+            sos_new_table();
+            for (int i = 0; i < it->n_params; i++) {
+                badge_set_num(it->params[i].name, it->params[i].value);
+            }
+            badge__set("params");
+        }
+        break;
+    case AUDIO_ITEM_CC:
+        sos_push_int(it->controller);
+        sos_seti(-2, 3);
+        sos_push_int(it->value);
+        sos_seti(-2, 4);
+        break;
+    case AUDIO_ITEM_BEND:
+    case AUDIO_ITEM_PRESSURE:
+        sos_push_num(it->amount);
+        sos_seti(-2, 3);
+        break;
+    case AUDIO_ITEM_PROGRAM:
+        sos_push_int(it->value);
+        sos_seti(-2, 3);
+        break;
+    case AUDIO_ITEM_PARAM:
+        sos_push_cstr(it->param ? it->param : "");
+        sos_seti(-2, 3);
+        sos_push_num(it->amount);
+        sos_seti(-2, 4);
+        break;
+    }
+    if (it->id) {
+        badge__seti("id", it->id);
+    }
+    if (it->ref) {
+        badge__seti("ref", it->ref);
+    }
+}
+
+static inline void badge__push_audio_items(const audio_item *items, int n)
+{
+    sos_new_table();
+    for (int i = 0; i < n; i++) {
+        badge__push_audio_item(&items[i]);
+        sos_seti(-2, i + 1);
+    }
+}
+
+static inline void badge__push_audio_edit(const audio_edit *e)
+{
+    sos_new_table();
+    if (e) {
+        if (e->at > 0) {
+            badge__seti("at", e->at);
+        }
+        badge__sets("quant", e->quant);
+        if (e->trim) {
+            badge__setb("trim", 1);
+        }
+        if (e->kill) {
+            badge__setb("kill", 1);
+        }
+        if (e->reset) {
+            badge__setb("reset", 1);
+        }
+    }
+}
+
+// Adds items to a channel's timeline (at most 256 a call): the tick the edit applies at, or BADGE_ERR
+// ("full" when the timeline has no room).
+static inline int32_t audio_insert(int channel, const audio_item *items, int n, const audio_edit *opts)
+{
+    badge__fn("audio.insert");
+    sos_push_int(channel);
+    badge__push_audio_items(items, n);
+    badge__push_audio_edit(opts);
+    return badge__call_handle(3);
+}
+
+// Replaces what starts in ticks [from, to) with items.
+static inline int32_t audio_update(int channel, int32_t from, int32_t to, const audio_item *items, int n,
+                                   const audio_edit *opts)
+{
+    badge__fn("audio.update");
+    sos_push_int(channel);
+    sos_push_int(from);
+    sos_push_int(to);
+    badge__push_audio_items(items, n);
+    badge__push_audio_edit(opts);
+    return badge__call_handle(5);
+}
+
+// Removes what starts in ticks [from, to).
+static inline int32_t audio_delete(int channel, int32_t from, int32_t to, const audio_edit *opts)
+{
+    badge__fn("audio.delete");
+    sos_push_int(channel);
+    sos_push_int(from);
+    sos_push_int(to);
+    badge__push_audio_edit(opts);
+    return badge__call_handle(4);
+}
+
+// Clears one channel's timeline (-1: every timeline, the song and delayed events) at a boundary.
+static inline int32_t audio_stop_at(int channel, const audio_edit *opts)
+{
+    badge__fn("audio.stop");
+    badge__push_audio_edit(opts);
+    if (channel < 0) {
+        badge__sets("channel", "all");
+    } else {
+        badge__seti("channel", channel);
+    }
+    return badge__call_handle(1);
 }
 
 // ============================================================================

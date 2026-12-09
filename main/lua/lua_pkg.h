@@ -65,6 +65,7 @@ typedef struct {
     uint32_t perms;         // lua_perm_t bits
     int files;              // bundled files, as the manifest says
     int32_t files_size;     // their bytes
+    bool fullscreen;        // the manifest's "fullscreen": true: the whole 320 x 240 display (2.6.0)
     bool temp;
     int64_t expires;        // unix ms, 0 = never
     // The manifest's "code", when its compiler label is this badge's own

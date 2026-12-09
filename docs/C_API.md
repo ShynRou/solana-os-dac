@@ -553,7 +553,13 @@ with the same timing and rules:
   after `exit()`, which ends the app at once.
 
 The screen below the status bar is `UI_W` × `UI_H` (320 × 218) pixels, (0, 0) at the
-top-left. A runtime error (a trap: an out-of-bounds access, a division by zero,
+top-left. With `"fullscreen": true` in `app.json` (2.6.0) the app gets the whole display,
+`UI_FULL_W` × `UI_FULL_H` (320 × 240), the status bar hidden: lay out from `ui_height()`
+(and `ui_width()`), which answer 218 or 240 as the app's manifest says, and keep `UI_H`
+for what you mean by "the normal area". `ui_hint` and `ui_frame` follow the larger area;
+older badges ignore the key and run the app at 320 × 218, so never assume 240.
+Holding SELECT and CANCEL together for 5 seconds force-closes the app from the badge
+itself (`on_key` never sees it; [Lua](LUA_API.md#lifecycle) has the details). A runtime error (a trap: an out-of-bounds access, a division by zero,
 `unreachable`, `abort()`), `badge_fail()`, a mistake in using the ABI, running out of
 memory or out of time stops the app with the error screen ("When an app stops"); CANCEL
 returns to the launcher. An API call the badge refuses doesn't stop it: the wrapper
@@ -930,13 +936,50 @@ int audio_grid(audio_grid_t *g);
 int32_t audio_clock(void);                                   // the tick being rendered
 int32_t audio_heard(void);                                   // the tick at the jack
 int audio_stats(audio_stats_t *s);
+
+// 2.6.0: the rest of the module
+int audio_pressure(int channel, float amount, int delay_ms);                  // channel pressure 0..1
+int audio_note_pressure(int32_t handle, float amount, int delay_ms);          // polyphonic aftertouch
+int audio_midi(int status, int data1, int data2, int delay_ms);               // a raw message: 0x90 | ch, note, velocity
+int audio_program(int bank_msb, int program, int synth_or_bank);              // what a song's program change selects
+int audio_mute(int channel, int muted, int delay_ms);                         // a flag apart from the volume
+int audio_level(int channel, float level, int delay_ms);                      // 0..1, the gain is its square
+int audio_nrpn(int channel, int lsb, int value);                              // NRPN MSB 1, LSB lsb, to 16383
+int audio_rpn(int channel, int number, int value);
+int audio_map_cc(int channel, int cc, const char *name, float lo, float hi);
+int audio_pressure_target(int channel, const char *name, float amount);
+int audio_mpe(int first, int last);                                           // audio_mpe(0, 0) ends it
+int audio_chord(int channel, const int *notes, int n, int velocity, int delay_ms, int strum_ms, int32_t *handles);
+int audio_chord_off(const int32_t *handles, int n, int delay_ms);             // releases what audio_chord started
+int audio_transport_run(int run);                                             // 0 freezes the clock, 1 resumes
+int audio_transport_stop(void);                                               // clock to 0, every timeline cleared
+int audio_transport_rewind(void);                                             // playhead to 0, timelines stay
+int32_t audio_tempo(float bpm, const char *quant);                            // the tick it applies at, or BADGE_ERR
+int32_t audio_insert(int channel, const audio_item *items, int n, const audio_edit *opts);
+int32_t audio_update(int channel, int32_t from, int32_t to, const audio_item *items, int n, const audio_edit *opts);
+int32_t audio_delete(int channel, int32_t from, int32_t to, const audio_edit *opts);
+int32_t audio_stop_at(int channel, const audio_edit *opts);                   // a timeline at a boundary; -1: every one
 ```
 
 These wrap the Lua module call for call (the Lua page has the behaviour, limits and
 parameter names). A song is an object, as in `ui`; synths, banks and notes are plain
-integers. The Lua calls that have no wrapper yet (`audio.chord`, `audio.insert`,
-`audio.update`, `audio.delete`, `audio.nrpn`, `audio.rpn`, `audio.map_cc`, ...) are reachable
-through the raw ABI (`sos_global("audio.chord")`). A complete app in C and the same in Lua:
+integers. Timelines take an array of `audio_item` (one node each: `AUDIO_ITEM_NOTE`,
+`_CC`, `_BEND`, `_PRESSURE`, `_PROGRAM`, `_PARAM`; designated initializers keep them
+readable) and an `audio_edit` (`at`, `quant`, `trim`, `kill`, `reset`):
+
+```c
+audio_item_param bright[] = {{"cutoff", 0.4f}};
+audio_item bar[] = {
+    {.tick = 0,    .kind = AUDIO_ITEM_NOTE, .notes = {36}, .velocity = 110, .length = 480, .params = bright, .n_params = 1},
+    {.tick = 960,  .kind = AUDIO_ITEM_NOTE, .notes = {60, 64, 67}, .n_notes = 3, .length = 960, .mode = AUDIO_MODE_ARP, .step = 240},
+    {.tick = 1920, .kind = AUDIO_ITEM_CC,   .controller = 74, .value = 90},
+};
+audio_grid_t g; audio_grid(&g);
+audio_insert(0, bar, 3, &(audio_edit){.at = (audio_clock() / g.bar + 2) * g.bar, .quant = "bar"});
+```
+
+Only `audio.synth_set`, `audio.configure` and the song's `quant` options have no wrapper (the raw ABI
+reaches them: `sos_global("audio.configure")`). A complete app in C and the same in Lua:
 `apps/audio-test-c` and `apps/audio-test-lua`.
 
 ### `timer` ([Lua](LUA_API.md#timer))

@@ -8,6 +8,21 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Fullscreen apps** (`main/core/os.c`, `main/lua/`, `docs/LUA_API.md`, `docs/C_API.md`): an app's
+  `app.json` can say `"fullscreen": true` to get the whole 320 x 240 display with the status bar
+  hidden. `ui.W` / `ui.H` (Lua) and `ui_width()` / `ui_height()` (C, new; `UI_FULL_W` / `UI_FULL_H`)
+  report the area, and `ui.hint`, `ui.frame`, `ui.qr`, dialogs and the keyboard use it. The OS puts the
+  status bar back when the app closes (`os_set_fullscreen`, `os_root_y`, `os_root_h` for built-in code).
+- **Force close** (`main/core/os_forceclose.c`, `os.c`): holding SELECT and CANCEL for 5 seconds closes
+  the app on screen and goes home, from the button task and a timer instead of the OS task and the app, so
+  a hung app or one that takes CANCEL can't stop it. Lua and C apps are told to stop at their next
+  instruction or import (`os_app_t.on_abort`); if the OS task itself doesn't answer within 3 s the badge
+  restarts. Not while a firmware update holds the app. Host test: `make -C main/core/tests/forceclose test`.
+- **More C audio wrappers** (`sdk/c/include/badge.h`): `audio_chord`, the timelines (`audio_insert`,
+  `audio_update`, `audio_delete`, `audio_stop_at` with `audio_item` / `audio_edit`), `audio_tempo`,
+  `audio_transport_run` / `_stop` / `_rewind`, `audio_pressure`, `audio_note_pressure`, `audio_midi`,
+  `audio_program`, `audio_mute`, `audio_level`, `audio_nrpn`, `audio_rpn`, `audio_map_cc`,
+  `audio_pressure_target` and `audio_mpe`; the API probe and the mock host cover them.
 - **Audio engine default PPQN is 960** (was 480; `components/audio`, `docs/LUA_API.md`, `sdk/c`): a beat is
   960 ticks, a 16th is 240 and a bar in 4/4 is 3840, so a 256th note is a whole 15 ticks. Tick values an app
   wrote for the old grid (item ticks, lengths, `echo`, `step`, bar math) now mean half the time; an app that

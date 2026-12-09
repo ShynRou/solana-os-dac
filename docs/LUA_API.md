@@ -83,6 +83,7 @@ The manifest, as the badge stores it:
   "icon": "play",                   // one of the icon names below
   "accent": "14F195",               // hex colour, no '#'
   "category": "games",              // games | tools | social | quests | demos
+  "fullscreen": false,              // true: the whole 320 x 240 display, no status bar (Solana OS 2.6.0)
   "permissions": ["lamps", "items", "http"],  // led wifi mesh ble lamps items profile quest http rpc mail background files inventory gossip audio
   "hosts": ["api.example.com"],     // what `http` and `ws` may call (only with the `http` permission)
   "files": 2,                       // bundled files (the store fills it in)
@@ -144,6 +145,24 @@ Older badges never call it, so an app that needs it to work everywhere also read
 
 HOME always returns to the launcher. The screen below the status bar is
 **320 × 218** pixels (`ui.W`, `ui.H`), with (0, 0) at the top-left.
+
+**Fullscreen** (Solana OS 2.6.0). An app whose `app.json` says `"fullscreen": true` gets the
+whole display, **320 × 240**, with the status bar hidden: `ui.W` and `ui.H` are 320 and 240, (0, 0)
+is the screen's corner, `ui.hint` sits on the bottom row of the screen, `ui.frame`, `ui.qr` and
+dialogs use the larger area, and the OS's toasts still show over it. The status bar (clock, battery,
+Wi-Fi, notifications) is back when the app closes. The flag is read at launch and can't change while
+the app runs, so size the layout from `ui.H` instead of the numbers above:
+`ui.list(0, 0, ui.W, ui.H - 16, ...)` is right for both. Older badges ignore the key and run the
+app in 320 × 218, which is another reason to use `ui.H`.
+
+**Force close** (Solana OS 2.6.0). Holding SELECT and CANCEL together for **5 seconds** closes the
+app on screen and returns to the launcher, whatever it is doing: the badge's buttons and a timer
+watch for it, not the app, so `on_key` never sees it and an app that is stuck, or that handles
+CANCEL itself, can't prevent it. The app's `on_exit` runs as for any exit unless the app is
+too stuck to run it (the OS waits 2 s, then lets it finish stopping in the background). Releasing
+either key before the 5 seconds start the count again. It does nothing while the badge is writing a
+firmware update. Apps get the two key presses as usual before the 5 seconds are up, so don't put
+anything destructive on SELECT + CANCEL.
 
 ### Limits
 

@@ -17,6 +17,8 @@
 #include "bsp.h"
 #include "os.h"
 #include "os_idle.h"
+#include "os_forceclose.h"
+#include "esp_system.h"
 #include "os_wifi.h"
 #include "os_settings.h"
 #include "os_battery.h"
@@ -30,7 +32,7 @@ static const char *TAG = "os";
 #define TOAST_MS            2200
 #define STATUS_EVERY_MS     1000
 
-typedef enum { EV_BUTTONS, EV_KEY, EV_LAUNCH, EV_SHOT, EV_CALL } ev_kind_t;
+typedef enum { EV_BUTTONS, EV_KEY, EV_LAUNCH, EV_SHOT, EV_CALL, EV_FORCE_CLOSE } ev_kind_t;
 typedef struct {
     ev_kind_t kind;
     uint32_t a, b;
@@ -44,6 +46,7 @@ static TaskHandle_t s_task;
 static const os_app_t *s_app;
 static lv_obj_t *s_root, *s_title, *s_wifi, *s_batt, *s_toast;
 static int64_t s_toast_until;
+static bool s_full;                     // os_set_fullscreen: the status bar is hidden, the app has the screen
 static void (*s_usb_cb)(void);          // os_on_usb_power: waiting for USB power
 static bool s_usb;                      // the last battery reading said USB (or no sense)
 
@@ -168,6 +171,7 @@ static void status_create(lv_obj_t *scr)
     // Brand gradient hairline under the bar.
     lv_obj_t *line = ui_gradient_bar(bar, 0, OS_STATUS_H - 2, BOARD_LCD_H_RES, 2);
     lv_obj_set_style_radius(line, 0, 0);
+    lv_obj_set_hidden(bar, s_full);
 }
 
 static void usb_fire(void)
@@ -224,6 +228,39 @@ static void status_update(void)
     if (unread > 0) {
         lv_label_set_text_fmt(s_bell, LV_SYMBOL_BELL "%d", unread > 99 ? 99 : unread);
         lv_obj_align_to(s_bell, mark ? s_mark : s_wifi, LV_ALIGN_OUT_LEFT_MID, -8, 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fullscreen (2.6.0)
+
+bool os_fullscreen(void)
+{
+    return s_full;
+}
+
+int os_root_y(void)
+{
+    return s_full ? 0 : OS_STATUS_H;
+}
+
+int os_root_h(void)
+{
+    return s_full ? BOARD_LCD_V_RES : OS_ROOT_H;
+}
+
+static void root_layout(void)
+{
+    lv_obj_set_hidden(s_bar, s_full);
+    lv_obj_set_pos(s_root, 0, os_root_y());
+    lv_obj_set_size(s_root, OS_ROOT_W, os_root_h());
+}
+
+void os_set_fullscreen(bool on)
+{
+    if (on != s_full) {
+        s_full = on;
+        root_layout();
     }
 }
 
@@ -478,6 +515,7 @@ static void switch_to(const os_app_t *app)
         s_app->on_exit();
     }
     s_down = 0;                     // presses the old app got: their releases are nobody's
+    os_set_fullscreen(false);       // an app asks again in its on_enter
     lv_obj_clean(s_root);
     lv_obj_scroll_to(s_root, 0, 0, LV_ANIM_OFF);
     repin_display_events();         // the app's memory is free now
@@ -605,8 +643,109 @@ const os_app_t *os_current(void)
     return s_app;
 }
 
+// ---------------------------------------------------------------------------
+// Force close: SELECT + CANCEL held OS_FC_HOLD_MS (os.h)
+//
+// Nothing here runs on the OS task or in the app. The button task (bsp_buttons) arms a
+// one-shot esp_timer when both keys go down; its callback checks the buttons are still down
+// and tells the app to stop (on_abort: flags only), then queues EV_FORCE_CLOSE at the front
+// for the OS task. If the OS task doesn't pick that up within FC_ACK_MS (it, or the LVGL
+// lock it needs, is stuck), a second timer restarts the badge.
+
+#define FC_ACK_MS   3000
+
+static os_fc_t s_fc;
+static portMUX_TYPE s_fc_mux = portMUX_INITIALIZER_UNLOCKED;
+static esp_timer_handle_t s_fc_timer, s_fc_wd;
+static volatile uint32_t s_fc_ack;      // EV_FORCE_CLOSE handled (OS task)
+static uint32_t s_fc_ack_want;          // s_fc_ack when the watchdog was armed
+
+static esp_timer_handle_t fc_timer_create(const char *name, esp_timer_cb_t cb)
+{
+    esp_timer_handle_t h = NULL;
+    const esp_timer_create_args_t a = { .callback = cb, .name = name };
+    if (esp_timer_create(&a, &h) != ESP_OK) {
+        ESP_LOGE(TAG, "force close: no timer %s", name);
+    }
+    return h;
+}
+
+// Button task, on every button event (pressed: the bits down now).
+static void fc_buttons(uint32_t pressed)
+{
+    uint32_t sel = s_keymap[OS_KEY_SELECT], back = s_keymap[OS_KEY_BACK];
+    os_fc_act_t act;
+    portENTER_CRITICAL(&s_fc_mux);
+    act = os_fc_update(&s_fc, sel && (pressed & sel), back && (pressed & back), now_ms());
+    portEXIT_CRITICAL(&s_fc_mux);
+    if (!s_fc_timer) {
+        return;
+    }
+    if (act == OS_FC_ARM) {
+        esp_timer_stop(s_fc_timer);
+        esp_timer_start_once(s_fc_timer, (uint64_t)OS_FC_HOLD_MS * 1000);
+    } else if (act == OS_FC_DISARM) {
+        esp_timer_stop(s_fc_timer);
+    }
+}
+
+static void fc_watchdog_fire(void *arg)
+{
+    (void)arg;
+    if (s_fc_ack == s_fc_ack_want) {
+        ESP_LOGE(TAG, "force close: the OS task didn't answer in %d ms; restarting", FC_ACK_MS);
+        esp_restart();
+    }
+}
+
+// esp_timer task.
+static void fc_hold_fire(void *arg)
+{
+    (void)arg;
+    bool due;
+    portENTER_CRITICAL(&s_fc_mux);
+    due = os_fc_due(&s_fc, now_ms());
+    portEXIT_CRITICAL(&s_fc_mux);
+    uint32_t sel = s_keymap[OS_KEY_SELECT], back = s_keymap[OS_KEY_BACK];
+    uint32_t down = bsp_buttons_get();
+    if (!due || !sel || !back || !(down & sel) || !(down & back)) {
+        return;
+    }
+    const os_app_t *app = s_app;
+    if (s_hold) {
+        os_toast("%s", s_hold);
+        return;
+    }
+    if (!app || app == &os_launcher) {
+        return;                         // nothing to close
+    }
+    ESP_LOGW(TAG, "force close: %s", app->id);
+    if (app->on_abort) {
+        app->on_abort();
+    }
+    s_fc_ack_want = s_fc_ack;
+    esp_timer_stop(s_fc_wd);
+    esp_timer_start_once(s_fc_wd, (uint64_t)FC_ACK_MS * 1000);
+    os_event_t ev = { .kind = EV_FORCE_CLOSE, .app = app };
+    if (!s_q || xQueueSendToFront(s_q, &ev, 0) != pdTRUE) {
+        // The queue is full of events the OS task isn't taking: it is stuck.
+        ESP_LOGE(TAG, "force close: the OS queue is full");
+    }
+}
+
+// OS task: go home, if the app that was asked to close is still the one on screen.
+static void force_close(const os_app_t *app)
+{
+    s_fc_ack++;
+    if (s_app == app && app != &os_launcher) {
+        os_toast("%s was force-closed", app->name ? app->name : app->id);
+        switch_to(&os_launcher);
+    }
+}
+
 static void on_buttons(uint32_t pressed, uint32_t changed)
 {
+    fc_buttons(pressed);        // before the queue: it must not depend on the OS task
     post((os_event_t){ .kind = EV_BUTTONS, .a = pressed, .b = changed });
 }
 
@@ -787,6 +926,9 @@ static void handle(const os_event_t *ev, os_key_t *held, int64_t *next_repeat, u
     case EV_SHOT:
         take_screenshot();
         break;
+    case EV_FORCE_CLOSE:
+        force_close(ev->app);
+        break;
     case EV_CALL:
         ev->fn(ev->arg);
         break;
@@ -917,6 +1059,9 @@ void os_start(void)
     lv_obj_set_pos(s_root, 0, OS_STATUS_H);
     lv_obj_set_size(s_root, OS_ROOT_W, OS_ROOT_H);
     lv_obj_set_scrollable(s_root, false);
+    os_fc_init(&s_fc);
+    s_fc_timer = fc_timer_create("fc_hold", fc_hold_fire);
+    s_fc_wd = fc_timer_create("fc_wd", fc_watchdog_fire);
     toast_create();
     lvgl_port_unlock();
 

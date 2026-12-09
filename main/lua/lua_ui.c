@@ -673,8 +673,8 @@ static int l_qr(lua_State *L)
     int size = luaL_checkinteger(L, 3);
     size_t len;
     const char *text = qr_text(L, 4, &len);
-    if (size < LH_QR_MIN || size > OS_ROOT_H) {
-        luaL_error(L, "ui.qr: size must be %d to %d", LH_QR_MIN, OS_ROOT_H);
+    if (size < LH_QR_MIN || size > os_root_h()) {
+        luaL_error(L, "ui.qr: size must be %d to %d", LH_QR_MIN, os_root_h());
     }
     lh_t *s = ui_session(L);
     if (!s) {
@@ -771,7 +771,7 @@ static int l_confirm(lua_State *L)
     }
     lh_ui_room(L, "ui.confirm", 4 * LH_UI_OBJ_SRAM + strlen(text));
     dialog_ref(L, s, 2);
-    lv_obj_t *dim = base_obj(s->area, 0, 0, OS_ROOT_W, OS_ROOT_H);
+    lv_obj_t *dim = base_obj(s->area, 0, 0, OS_ROOT_W, os_root_h());
     lv_obj_set_style_bg_opa(dim, LV_OPA_70, 0);
     lv_obj_set_style_bg_color(dim, ui_col(COL_BG), 0);
     lv_obj_t *p = ui_panel(dim, 20, 0, OS_ROOT_W - 40, LV_SIZE_CONTENT);
@@ -968,7 +968,7 @@ void lh_open_ui(lua_State *L)
     luaL_newlib(L, fns);
     lua_pushinteger(L, OS_ROOT_W);
     lua_setfield(L, -2, "W");
-    lua_pushinteger(L, OS_ROOT_H);
+    lua_pushinteger(L, os_root_h());
     lua_setfield(L, -2, "H");
     lua_setglobal(L, "ui");
     s_ui = s;
