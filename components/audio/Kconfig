@@ -41,13 +41,13 @@ config SOLANA_AUDIO_RESERVE_KB
 
 config SOLANA_AUDIO_TIMELINE_NODES
     int "Timeline items to ask for (48 bytes each, internal RAM)"
-    default 512
+    default 384
     range 256 4096
     help
         The pool every channel's scheduled notes and events come from. One
         item is one step of a pattern: chords, arpeggios, slides and echo
-        repeats are expanded by the mixer and take none. 512 items are
-        24 KB of internal RAM. Microstep's two to three queued bars on six
+        repeats are expanded by the mixer and take none. 384 items are
+        18 KB of internal RAM. Microstep's two to three queued bars on six
         channels use about 192. When the app starts, audio takes fewer
         (never under 256) if internal RAM is short; the stats report
         timeline_size and timeline_free.

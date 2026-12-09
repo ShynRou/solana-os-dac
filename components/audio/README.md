@@ -62,7 +62,7 @@ audio.note_on ... -> producer rings -> aud_render(256 frames) -> int16 -> 6 x 25
 - **Memory.** Hot state (24 voices, channels, rings, mix buffers and the
   mix buffers) in internal RAM: 30.8 KB (`aud_engine_size()`), plus the
   timeline node pool as its own internal block: `CONFIG_SOLANA_AUDIO_TIMELINE_NODES`
-  nodes (512) x 48 bytes = 24 KB (`aud_nodes_size()`). At start audio takes
+  nodes (384) x 48 bytes = 18 KB (`aud_nodes_size()`). At start audio takes
   fewer nodes, never under 256, if the heap would be left with less than
   `CONFIG_SOLANA_AUDIO_RESERVE_INTERNAL_KB` (32 KB) or has no block that
   large. Staging, banks, patches and songs (84 KB, `aud_cold_size()`) and the
@@ -196,8 +196,8 @@ hardware:
 - A1, A2 (CPU and underruns with Wi-Fi and the display busy), A3 (no DAC), A4
   (50 launches, free PSRAM back to its start), A9 (headphone plug), A10
   (Settings across a reboot).
-- Internal RAM: the engine's fixed block is 30.8 KB and the timeline pool 24 KB
-  at 512 nodes, plus stack, block and DMA (about 66 KB in all; it was 90 KB with
+- Internal RAM: the engine's fixed block is 30.8 KB and the timeline pool 18 KB
+  at 384 nodes, plus stack, block and DMA (about 60 KB in all; it was 90 KB with
   1,024 nodes in one 79 KB block, which a badge running LVGL and an app often
   couldn't find). Measured with a host build of `sizeof`; the badge's free heap
   (125 KB at the launcher, 110 KB with an app, largest block 96 KB, docs/C_API.md)
