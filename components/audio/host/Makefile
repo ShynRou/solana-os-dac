@@ -6,7 +6,7 @@
 #   make fixtures        regenerate fixtures/ with ffmpeg
 
 CC ?= cc
-CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wshadow -D_DEFAULT_SOURCE
+CFLAGS ?= -std=c11 -O2 -g -Wall -Wextra -Wno-unused-parameter -Wshadow -D_DEFAULT_SOURCE -DAUD_TL_NODES=1024
 SAN ?= -fsanitize=address,undefined -fno-omit-frame-pointer
 CORE := $(wildcard ../core/*.c)
 HDRS := $(wildcard ../core/*.h) harness.h

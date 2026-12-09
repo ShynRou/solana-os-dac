@@ -22,6 +22,11 @@ idf_component_register(
 set_source_files_properties(${SOLANA_AUDIO_CORE_SRCS} PROPERTIES COMPILE_OPTIONS "-O2")
 
 # The most timeline nodes audio.c asks for (it takes fewer when internal RAM is short).
-if(CONFIG_SOLANA_AUDIO AND CONFIG_SOLANA_AUDIO_TIMELINE_NODES)
+# Fail loudly instead of silently falling back to aud.h's default when the
+# option is missing from sdkconfig (an old sdkconfig that predates it).
+if(CONFIG_SOLANA_AUDIO)
+    if(NOT CONFIG_SOLANA_AUDIO_TIMELINE_NODES)
+        message(FATAL_ERROR "CONFIG_SOLANA_AUDIO_TIMELINE_NODES is not set: delete sdkconfig (or run idf.py reconfigure) so it picks up the Kconfig default")
+    endif()
     target_compile_definitions(${COMPONENT_LIB} PUBLIC AUD_TL_NODES=${CONFIG_SOLANA_AUDIO_TIMELINE_NODES})
 endif()
