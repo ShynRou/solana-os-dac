@@ -8,6 +8,13 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio engine fits the badge's free RAM** (`components/audio/`): the timeline node pool is its own
+  internal-RAM block instead of 48 KB inside one 79 KB engine block. The default is 512 nodes (24 KB; Microstep
+  needs about 192) and audio takes fewer, never under 256, when the heap would drop under
+  `CONFIG_SOLANA_AUDIO_RESERVE_INTERNAL_KB` (32 KB) or has no block that large. The fixed block is 30.8 KB
+  (host `sizeof`), about 66 KB with the pool, stack and DMA, down from about 90 KB. 24 voices and every timeline edit are
+  unchanged; `audio.stats().timeline_size` reports the count taken.
+
 - **Fullscreen apps** (`main/core/os.c`, `main/lua/`, `docs/LUA_API.md`, `docs/C_API.md`): an app's
   `app.json` can say `"fullscreen": true` to get the whole 320 x 240 display with the status bar
   hidden. `ui.W` / `ui.H` (Lua) and `ui_width()` / `ui_height()` (C, new; `UI_FULL_W` / `UI_FULL_H`)

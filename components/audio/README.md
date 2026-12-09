@@ -60,10 +60,13 @@ audio.note_on ... -> producer rings -> aud_render(256 frames) -> int16 -> 6 x 25
 - **Lazy start.** The first app call allocates the engine and starts the
   output and the task; `audio_release()` stops and frees everything.
 - **Memory.** Hot state (24 voices, channels, rings, mix buffers and the
-  timeline node pool) in internal RAM: 78.8 KB (`aud_engine_size()`), of which
-  the pool is 1,024 nodes x 48 bytes = 48 KB (`CONFIG_SOLANA_AUDIO_TIMELINE_NODES`;
-  512 nodes make it 55 KB). Staging, banks, patches and songs (84 KB,
-  `aud_cold_size()`) and the sample pool in PSRAM.
+  mix buffers) in internal RAM: 30.8 KB (`aud_engine_size()`), plus the
+  timeline node pool as its own internal block: `CONFIG_SOLANA_AUDIO_TIMELINE_NODES`
+  nodes (512) x 48 bytes = 24 KB (`aud_nodes_size()`). At start audio takes
+  fewer nodes, never under 256, if the heap would be left with less than
+  `CONFIG_SOLANA_AUDIO_RESERVE_INTERNAL_KB` (32 KB) or has no block that
+  large. Staging, banks, patches and songs (84 KB, `aud_cold_size()`) and the
+  sample pool in PSRAM.
   The pool is `CONFIG_SOLANA_AUDIO_POOL_KB` (1 MB), never so much that free
   PSRAM drops under `CONFIG_SOLANA_AUDIO_RESERVE_KB` (512 KB): option 1 of the
   spec's memory risk. Plus a 4 KB task stack, a 1 KB block buffer and the
@@ -193,10 +196,12 @@ hardware:
 - A1, A2 (CPU and underruns with Wi-Fi and the display busy), A3 (no DAC), A4
   (50 launches, free PSRAM back to its start), A9 (headphone plug), A10
   (Settings across a reboot).
-- Internal RAM: the engine is 78.8 KB plus stack, block and DMA (about 90 KB):
-  48 KB of it is the timeline node pool (`CONFIG_SOLANA_AUDIO_TIMELINE_NODES`),
-  3.6 KB the extra voices. The spec's earlier estimate was 24 KB. Lower the node
-  count if SRAM is short; the channel layer (5 KB) could move to PSRAM.
+- Internal RAM: the engine's fixed block is 30.8 KB and the timeline pool 24 KB
+  at 512 nodes, plus stack, block and DMA (about 66 KB in all; it was 90 KB with
+  1,024 nodes in one 79 KB block, which a badge running LVGL and an app often
+  couldn't find). Measured with a host build of `sizeof`; the badge's free heap
+  (125 KB at the launcher, 110 KB with an app, largest block 96 KB, docs/C_API.md)
+  is not measured with this build.
 - CPU with 24 voices at full load (FM, tilt, 200 Hz vibrato, tremolo, crusher):
   the host bench measures 1.26x the cost of a low-pass saw with vibrato per voice
   (1.5x the old build's per voice; a plain voice is 1.2x the old one: the

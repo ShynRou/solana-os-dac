@@ -54,7 +54,8 @@ static SemaphoreHandle_t s_lock;
 static bool s_avail;
 
 static aud_engine_t *s_eng;
-static void *s_cold, *s_pool;
+static void *s_cold, *s_nodes, *s_pool;
+static uint32_t s_nnodes;
 static size_t s_pool_size;
 static uint32_t s_rate = DEFAULT_RATE;
 static int s_chans = DEFAULT_CHANS;
@@ -189,9 +190,11 @@ static void free_all(void)
 {
     heap_caps_free(s_eng);
     heap_caps_free(s_cold);
+    heap_caps_free(s_nodes);
     heap_caps_free(s_pool);
     s_eng = NULL;
-    s_cold = s_pool = NULL;
+    s_cold = s_nodes = s_pool = NULL;
+    s_nnodes = 0;
     s_pool_size = 0;
 }
 
@@ -229,6 +232,30 @@ static int start_locked(void)
     }
     s_eng = heap_caps_malloc(aud_engine_size(), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     s_cold = alloc_ext(aud_cold_size());
+    // The timeline's nodes are the engine's biggest part and the one that
+    // can shrink: take as many as the internal heap has room for beyond
+    // RESERVE_INTERNAL_KB (what LVGL, the app, the DMA ring and the task
+    // stack still need), at most the configured count, at least the minimum.
+    if (s_eng) {
+        size_t reserve = (size_t)CONFIG_SOLANA_AUDIO_RESERVE_INTERNAL_KB * 1024;
+        size_t free_ = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        size_t room = free_ > reserve ? free_ - reserve : 0;
+        if (room > largest) {
+            room = largest;
+        }
+        size_t n = room / aud_nodes_size(1);
+        if (n > AUD_TL_NODES) {
+            n = AUD_TL_NODES;
+        }
+        if (n >= AUD_TL_NODES_MIN) {
+            s_nodes = heap_caps_malloc(aud_nodes_size((uint32_t)n), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+            s_nnodes = s_nodes ? (uint32_t)n : 0;
+        }
+        if (s_nnodes && s_nnodes < AUD_TL_NODES) {
+            ESP_LOGW(TAG, "internal RAM is short: %u timeline items, not %u", (unsigned)s_nnodes, (unsigned)AUD_TL_NODES);
+        }
+    }
     // The pool: the configured size, but never so much that PSRAM falls
     // under the OS's reserve (task spec "Memory risk", option 1).
     size_t want = (size_t)CONFIG_SOLANA_AUDIO_POOL_KB * 1024;
@@ -246,14 +273,16 @@ static int start_locked(void)
     if (want >= POOL_MIN) {
         s_pool = heap_caps_malloc(want, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
-    if (!s_eng || !s_cold || !s_pool) {
-        ESP_LOGE(TAG, "out of memory (engine %u, cold %u, pool %u)", (unsigned)aud_engine_size(),
-                 (unsigned)aud_cold_size(), (unsigned)want);
+    if (!s_eng || !s_nodes || !s_cold || !s_pool) {
+        ESP_LOGE(TAG, "out of memory (engine %u, nodes %u of at least %u, cold %u, pool %u; internal free %u, largest %u)",
+                 (unsigned)aud_engine_size(), (unsigned)s_nnodes, (unsigned)AUD_TL_NODES_MIN, (unsigned)aud_cold_size(),
+                 (unsigned)want, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
         free_all();
         return AUD_ERR_NOMEM;
     }
     s_pool_size = want;
-    aud_init(s_eng, s_cold, s_pool, s_pool_size, s_rate, s_chans);
+    aud_init(s_eng, s_cold, s_nodes, s_nnodes, s_pool, s_pool_size, s_rate, s_chans);
     if (audio_port_start(s_rate, s_chans, BLOCK) != 0) {
         free_all();
         return AUD_ERR_NODEV;

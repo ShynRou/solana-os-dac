@@ -176,6 +176,11 @@ size_t aud_engine_size(void)
     return sizeof(aud_engine_t);
 }
 
+size_t aud_nodes_size(uint32_t n)
+{
+    return (size_t)n * sizeof(aud_item_t);
+}
+
 size_t aud_cold_size(void)
 {
     return sizeof(aud_cold_t);
@@ -194,9 +199,12 @@ static void publish(aud_engine_t *e)
     atomic_store_explicit(&e->pub_blocks, e->blocks, memory_order_release);
 }
 
-void aud_init(aud_engine_t *e, void *cold, void *pool, size_t pool_size, uint32_t rate, int channels)
+void aud_init(aud_engine_t *e, void *cold, void *nodes, uint32_t nnodes, void *pool, size_t pool_size, uint32_t rate,
+              int channels)
 {
     memset(e, 0, sizeof(*e));
+    e->nodes = nodes;
+    e->nnodes = nnodes > AUD_TL_NODES_MAX ? AUD_TL_NODES_MAX : nnodes;
     e->cold = cold;
     e->pool = pool;
     e->pool_size = pool_size;
@@ -312,7 +320,7 @@ void aud_stats(const aud_engine_t *e, aud_stats_t *o)
     o->clipped = atomic_load(&e->c_clipped);
     o->voices_stolen = atomic_load(&e->c_stolen);
     o->echo_dropped = atomic_load(&e->c_echo_drop);
-    o->timeline_size = AUD_TL_NODES;
+    o->timeline_size = e->nnodes;
     o->running = atomic_load(&e->pub_running);
     o->pool_used = (uint32_t)e->pool_used;
     o->pool_free = (uint32_t)(e->pool_size - e->pool_used);
@@ -1049,7 +1057,7 @@ void aud_render(aud_engine_t *e, int16_t *out, int frames)
     for (int i = 0; i < AUD_DEFERS; i++) {
         deferred |= e->defers[i].used != 0;
     }
-    bool busy = active || e->npending || e->ncmd || e->seq.playing || e->tl_free < AUD_TL_NODES || deferred;
+    bool busy = active || e->npending || e->ncmd || e->seq.playing || e->tl_free < e->nnodes || deferred;
     e->idle = busy ? 0 : e->idle + (uint32_t)frames;
     e->blocks++;
     publish(e);

@@ -40,14 +40,26 @@ config SOLANA_AUDIO_RESERVE_KB
     default 512
 
 config SOLANA_AUDIO_TIMELINE_NODES
-    int "Timeline items (48 bytes each, internal RAM)"
-    default 1024
-    range 128 4096
+    int "Timeline items to ask for (48 bytes each, internal RAM)"
+    default 512
+    range 256 4096
     help
         The pool every channel's scheduled notes and events come from. One
         item is one step of a pattern: chords, arpeggios, slides and echo
-        repeats are expanded by the mixer and take none. 1024 items are
-        48 KB of internal RAM; the stats report timeline_free.
+        repeats are expanded by the mixer and take none. 512 items are
+        24 KB of internal RAM. Microstep's two to three queued bars on six
+        channels use about 192. When the app starts, audio takes fewer
+        (never under 256) if internal RAM is short; the stats report
+        timeline_size and timeline_free.
+
+config SOLANA_AUDIO_RESERVE_INTERNAL_KB
+    int "Internal RAM the timeline pool leaves free (KB)"
+    default 32
+    range 8 128
+    help
+        The pool is sized from what the internal heap has left after the
+        engine's fixed block. This much stays free for LVGL, the app, the
+        I2S DMA ring (6 KB) and the mixer task stack (4 KB).
 
 config SOLANA_AUDIO_SILENCE_S
     int "Seconds of silence before the DAC powers down"
