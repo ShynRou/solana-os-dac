@@ -363,8 +363,8 @@ TEST(test_min_ramps_and_auto_length)
         d.p[AUD_P_SUSTAIN] = sus ? AUD_ONE / 2 : 0;
         h_init(32000, 1, 0);
         aud_assign(H.e, 0, new_patch(&d));
-        aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 69, .b = 100, .v = 60 };    // 62.5 ms
-        aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 480 });
+        aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 69, .b = 100, .v = 120 };    // 62.5 ms
+        aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 960 });
         h_render_ms(500 + 800);                 // the note starts at 500 ms
         const trace_ev_t *st = h_find(AUD_TRACE_START, 0, 69, 0);
         const trace_ev_t *rel = h_find(AUD_TRACE_RELEASE, 0, 69, 0);
@@ -390,14 +390,14 @@ TEST(test_echo)
     p.p[AUD_P_RELEASE] = 20;
     h_init(32000, 1, 0);
     aud_assign(H.e, 0, new_patch(&p));
-    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 90, .v = 60 };
-    aud_item_set_param(&it, AUD_P_ECHO, 480);
-    aud_edit_opts_t o = { .at = 480 };
+    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 90, .v = 120 };
+    aud_item_set_param(&it, AUD_P_ECHO, 960);
+    aud_edit_opts_t o = { .at = 960 };
     aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &o);
     h_render_ms(1500);
     CHECK(h_count(AUD_TRACE_START, 0, 60) == 2, "%d starts, want the note and one repeat", h_count(AUD_TRACE_START, 0, 60));
     const trace_ev_t *a = h_find(AUD_TRACE_START, 0, 60, 0), *b = h_find(AUD_TRACE_START, 0, 60, 1);
-    CHECK(a && b && b->tick - a->tick == 480, "repeat %u ticks after", a && b ? b->tick - a->tick : 0);
+    CHECK(a && b && b->tick - a->tick == 960, "repeat %u ticks after", a && b ? b->tick - a->tick : 0);
     size_t s0 = a ? a->sample : 0, s1 = b ? b->sample : 0;
     int pa = wpeak(s0 + 100, 400), pb = wpeak(s1 + 100, 400);
     CHECK(pa > 500 && abs(pa - pb) <= pa / 50, "repeat level %d vs %d: not the same velocity", pb, pa);
@@ -407,9 +407,9 @@ TEST(test_echo)
     // The channel can carry the echo for every note on it (param layer), the item overriding.
     h_init(32000, 1, 0);
     aud_assign(H.e, 0, new_patch(&p));
-    aud_param(H.e, 0, AUD_P_ECHO, 240, 0);
-    aud_item_t n1 = { .tick = 0, .kind = AUD_IT_NOTE, .a = 62, .b = 90, .v = 60 };
-    aud_item_t n2 = { .tick = 960, .kind = AUD_IT_NOTE, .a = 64, .b = 90, .v = 60 };
+    aud_param(H.e, 0, AUD_P_ECHO, 480, 0);
+    aud_item_t n1 = { .tick = 0, .kind = AUD_IT_NOTE, .a = 62, .b = 90, .v = 120 };
+    aud_item_t n2 = { .tick = 1920, .kind = AUD_IT_NOTE, .a = 64, .b = 90, .v = 120 };
     aud_item_set_param(&n2, AUD_P_ECHO, 0);
     aud_item_t two[2] = { n1, n2 };
     aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, two, 2, &o);
@@ -421,10 +421,10 @@ TEST(test_echo)
     aud_assign(H.e, 0, new_patch(&p));
     aud_transport(H.e, 240 * AUD_ONE, 0, 0, AUD_QUANT_NOW);
     h_render(512);
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 960 });
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 1920 });
     h_render_ms(2000);
     a = h_find(AUD_TRACE_START, 0, 60, 0), b = h_find(AUD_TRACE_START, 0, 60, 1);
-    CHECK(a && b && b->tick - a->tick == 480 && (b->sample - a->sample) < 8100 && (b->sample - a->sample) > 7900,
+    CHECK(a && b && b->tick - a->tick == 960 && (b->sample - a->sample) < 8100 && (b->sample - a->sample) > 7900,
           "at 240 BPM: %u ticks, %u samples", a && b ? b->tick - a->tick : 0, a && b ? b->sample - a->sample : 0);
 }
 
@@ -443,9 +443,9 @@ TEST(test_echo_voices_stolen_first_and_dropped)
     for (int i = 0; i < nheld; i++) {
         held[i] = aud_note_on(H.e, 0, 30 + i, 100, 0, NULL, 0);
     }
-    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 90, .b = 100, .v = 300 };
-    aud_item_set_param(&it, AUD_P_ECHO, 400);
-    aud_edit(H.e, AUD_ED_INSERT, 1, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 480 });
+    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 90, .b = 100, .v = 600 };
+    aud_item_set_param(&it, AUD_P_ECHO, 800);
+    aud_edit(H.e, AUD_ED_INSERT, 1, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 960 });
     h_render_ms(1100);
     int echoes = 0, active = 0;
     for (int i = 0; i < AUD_VOICES; i++) {
@@ -476,10 +476,10 @@ TEST(test_echo_voices_stolen_first_and_dropped)
     aud_assign(H.e, 0, new_patch(&p));
     aud_item_t many[100];
     for (int i = 0; i < 100; i++) {
-        many[i] = (aud_item_t){ .tick = (uint32_t)i, .kind = AUD_IT_NOTE, .a = (uint8_t)(40 + i % 40), .b = 50, .v = 1 };
-        aud_item_set_param(&many[i], AUD_P_ECHO, 3000);
+        many[i] = (aud_item_t){ .tick = (uint32_t)i, .kind = AUD_IT_NOTE, .a = (uint8_t)(40 + i % 40), .b = 50, .v = 2 };
+        aud_item_set_param(&many[i], AUD_P_ECHO, 6000);
     }
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, many, 100, &(aud_edit_opts_t){ .at = 480 });
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, many, 100, &(aud_edit_opts_t){ .at = 960 });
     h_render_ms(1500);
     aud_stats(H.e, &st);
     CHECK(st.echo_dropped == 100 - AUD_DEFERS, "echo_dropped %u, want %d", st.echo_dropped, 100 - AUD_DEFERS);
@@ -548,25 +548,25 @@ TEST(test_note_items_chord_arp_slide)
     h_init(32000, 1, 0);
     aud_assign(H.e, 0, new_patch(&p));
     aud_assign(H.e, 1, new_patch(&mono));
-    aud_item_t ch = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 480, .nnotes = 3, .notes = { 64, 67 } };
-    aud_edit_opts_t o = { .at = 480 };
+    aud_item_t ch = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 960, .nnotes = 3, .notes = { 64, 67 } };
+    aud_edit_opts_t o = { .at = 960 };
     aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &ch, 1, &o);
     aud_edit(H.e, AUD_ED_INSERT, 1, 0, 0, &ch, 1, &o);
     h_render_ms(1500);
     aud_stats_t st;
     aud_stats(H.e, &st);
     CHECK(st.tl_free == AUD_TL_NODES, "items left over: %u free", st.tl_free);
-    // Poly: 3 starts on the same tick. Mono: an arpeggio, one note per 160 ticks.
-    CHECK(h_count(AUD_TRACE_START, 0, -1) == 3 && count_starts_between(480, 481, 0) == 3, "poly chord: %d starts",
+    // Poly: 3 starts on the same tick. Mono: an arpeggio, one note per 320 ticks.
+    CHECK(h_count(AUD_TRACE_START, 0, -1) == 3 && count_starts_between(960, 961, 0) == 3, "poly chord: %d starts",
           h_count(AUD_TRACE_START, 0, -1));
     CHECK(h_count(AUD_TRACE_START, 1, -1) == 3, "mono chord: %d starts", h_count(AUD_TRACE_START, 1, -1));
     const trace_ev_t *t1 = h_find(AUD_TRACE_START, 1, 64, 0), *t2 = h_find(AUD_TRACE_START, 1, 67, 0);
-    CHECK(t1 && t2 && t1->tick == 480 + 160 && t2->tick == 480 + 320, "arp ticks %u %u", t1 ? t1->tick : 0, t2 ? t2->tick : 0);
-    // An explicit arpeggio: step 120, cycling over 480 ticks: 60 64 67 60; it follows the tempo in time, not in ticks.
+    CHECK(t1 && t2 && t1->tick == 960 + 320 && t2->tick == 960 + 640, "arp ticks %u %u", t1 ? t1->tick : 0, t2 ? t2->tick : 0);
+    // An explicit arpeggio: step 240, cycling over 960 ticks: 60 64 67 60; it follows the tempo in time, not in ticks.
     h_init(32000, 1, 0);
     aud_assign(H.e, 0, new_patch(&p));
-    aud_item_t arp = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 480, .nnotes = 3, .notes = { 64, 67 },
-                       .step = 120, .flags = AUD_NOTES_ARP << AUD_ITEM_MODE_SHIFT };
+    aud_item_t arp = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 960, .nnotes = 3, .notes = { 64, 67 },
+                       .step = 240, .flags = AUD_NOTES_ARP << AUD_ITEM_MODE_SHIFT };
     aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &arp, 1, &o);
     h_render_ms(500 + 100);
     aud_transport(H.e, 240 * AUD_ONE, 0, 0, AUD_QUANT_NOW);       // mid-arpeggio
@@ -582,7 +582,7 @@ TEST(test_note_items_chord_arp_slide)
                 }
             }
         }
-        CHECK(t && t->note == notes[i] && t->tick == 480 + 120 * (uint32_t)i, "arp step %d: note %d at tick %u", i,
+        CHECK(t && t->note == notes[i] && t->tick == 960 + 240 * (uint32_t)i, "arp step %d: note %d at tick %u", i,
               t ? t->note : -1, t ? t->tick : 0);
     }
     CHECK(h_count(AUD_TRACE_START, 0, -1) == 4, "arp played %d notes", h_count(AUD_TRACE_START, 0, -1));
@@ -591,14 +591,14 @@ TEST(test_note_items_chord_arp_slide)
     aud_assign(H.e, 0, new_patch(&p));
     aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &arp, 1, &o);
     h_render_ms(500 + 100);
-    aud_edit(H.e, AUD_ED_DELETE, 0, 480, 481, NULL, 0, &(aud_edit_opts_t){ .quant = AUD_QUANT_NOW });
+    aud_edit(H.e, AUD_ED_DELETE, 0, 960, 961, NULL, 0, &(aud_edit_opts_t){ .quant = AUD_QUANT_NOW });
     h_render_ms(1000);
     CHECK(h_count(AUD_TRACE_START, 0, -1) <= 2, "the deleted arpeggio played %d notes", h_count(AUD_TRACE_START, 0, -1));
     // A slide: one voice, gliding through the notes.
     h_init(32000, 1, 0);
     aud_assign(H.e, 0, new_patch(&p));
-    aud_item_t sl = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 960, .nnotes = 3, .notes = { 72, 72 },
-                      .step = 240, .flags = AUD_NOTES_SLIDE << AUD_ITEM_MODE_SHIFT };
+    aud_item_t sl = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 1920, .nnotes = 3, .notes = { 72, 72 },
+                      .step = 480, .flags = AUD_NOTES_SLIDE << AUD_ITEM_MODE_SHIFT };
     aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &sl, 1, &o);
     h_render_ms(500 + 1000);
     CHECK(h_count(AUD_TRACE_START, 0, -1) == 1, "the slide started %d notes", h_count(AUD_TRACE_START, 0, -1));
@@ -614,12 +614,12 @@ TEST(test_item_params_applied)
     aud_patch_t p = base_patch(AUD_WAVE_SAW);
     h_init(32000, 2, 0);
     aud_assign(H.e, 0, new_patch(&p));
-    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 480 };
+    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 960 };
     aud_item_set_param(&it, AUD_P_PAN, -65536);
     aud_item_set_param(&it, AUD_P_CUTOFF, 65536 / 4);
     aud_item_set_param(&it, AUD_P_FM_DEPTH, 65536 / 2);
     aud_item_set_param(&it, AUD_P_TILT, 65536 / 2);
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 480 });
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 960 });
     h_render_ms(600);
     aud_voice_t *v = NULL;
     for (int i = 0; i < AUD_VOICES; i++) {
@@ -634,11 +634,11 @@ TEST(test_item_params_applied)
     aud_assign(H.e, 0, new_patch(&p));
     aud_item_t bar[16];
     for (int i = 0; i < 16; i++) {
-        bar[i] = (aud_item_t){ .tick = (uint32_t)i * 120, .kind = AUD_IT_NOTE, .a = 60, .b = 90, .v = 100, .nnotes = 4,
+        bar[i] = (aud_item_t){ .tick = (uint32_t)i * 240, .kind = AUD_IT_NOTE, .a = 60, .b = 90, .v = 200, .nnotes = 4,
                                .notes = { 64, 67, 71 } };
-        aud_item_set_param(&bar[i], AUD_P_ECHO, 120);
+        aud_item_set_param(&bar[i], AUD_P_ECHO, 240);
     }
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, bar, 16, &(aud_edit_opts_t){ .at = 1920 * 4 });
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, bar, 16, &(aud_edit_opts_t){ .at = 3840 * 4 });
     h_render(512);
     aud_stats_t st;
     aud_stats(H.e, &st);
@@ -653,14 +653,14 @@ TEST(test_live_edit_latency)
     for (int q = 0; q < 2; q++) {
         h_init(32000, 1, 0);
         aud_assign(H.e, 0, new_patch(&p));
-        aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 30 };
-        aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 4000 });
+        aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 60 };
+        aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 8000 });
         h_render_ms(500);
         uint32_t clock = aud_clock(H.e);
-        aud_item_t rep = { .tick = 0, .kind = AUD_IT_NOTE, .a = 72, .b = 100, .v = 30 };
-        int64_t at = aud_edit(H.e, AUD_ED_UPDATE, 0, 4000, 4001, &rep, 1,
+        aud_item_t rep = { .tick = 0, .kind = AUD_IT_NOTE, .a = 72, .b = 100, .v = 60 };
+        int64_t at = aud_edit(H.e, AUD_ED_UPDATE, 0, 8000, 8001, &rep, 1,
                               &(aud_edit_opts_t){ .quant = q ? 1 : AUD_QUANT_NOW });
-        CHECK(at >= (int64_t)clock && at <= (int64_t)clock + 12, "quant %d applies at +%lld ticks", q, (long long)(at - clock));
+        CHECK(at >= (int64_t)clock && at <= (int64_t)clock + 24, "quant %d applies at +%lld ticks", q, (long long)(at - clock));
         h_render_ms(5000);
         CHECK(h_count(AUD_TRACE_START, 0, 72) == 1 && h_count(AUD_TRACE_START, 0, 60) == 0, "the update did not replace the note (%d, %d)",
               h_count(AUD_TRACE_START, 0, 72), h_count(AUD_TRACE_START, 0, 60));
@@ -672,9 +672,9 @@ TEST(test_mute_and_level)
     aud_patch_t p = base_patch(AUD_WAVE_SINE);
     h_init(32000, 1, 0);
     aud_assign(H.e, 0, new_patch(&p));
-    aud_item_t it[2] = { { .tick = 0, .kind = AUD_IT_NOTE, .a = 69, .b = 100, .v = 480 },
-                         { .tick = 960, .kind = AUD_IT_NOTE, .a = 71, .b = 100, .v = 480 } };
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, it, 2, &(aud_edit_opts_t){ .at = 480 });
+    aud_item_t it[2] = { { .tick = 0, .kind = AUD_IT_NOTE, .a = 69, .b = 100, .v = 960 },
+                         { .tick = 1920, .kind = AUD_IT_NOTE, .a = 71, .b = 100, .v = 960 } };
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, it, 2, &(aud_edit_opts_t){ .at = 960 });
     h_render_ms(500 + 30);
     size_t on = H.frames;
     int full = wpeak(on - 400, 300);
@@ -686,8 +686,8 @@ TEST(test_mute_and_level)
     CHECK(wpeak(on + 16, 16) > 0 || wpeak(on + 40, 16) > 0, "no ramp");
     h_render_ms(1500);                          // the second note starts and ends while muted
     CHECK(h_count(AUD_TRACE_START, 0, 71) == 1, "the timeline stopped while muted");
-    aud_item_t it2 = { .tick = 0, .kind = AUD_IT_NOTE, .a = 74, .b = 100, .v = 960 };
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it2, 1, &(aud_edit_opts_t){ .at = (uint32_t)aud_clock(H.e) + 100 });
+    aud_item_t it2 = { .tick = 0, .kind = AUD_IT_NOTE, .a = 74, .b = 100, .v = 1920 };
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it2, 1, &(aud_edit_opts_t){ .at = (uint32_t)aud_clock(H.e) + 200 });
     h_render_ms(300);
     size_t um = H.frames;
     aud_mute(H.e, 0, false, 0);
@@ -713,9 +713,9 @@ TEST(test_transport_freeze_reset_tempo)
     aud_assign(H.e, 0, new_patch(&p));
     aud_item_t it[4];
     for (int i = 0; i < 4; i++) {
-        it[i] = (aud_item_t){ .tick = (uint32_t)i * 480, .kind = AUD_IT_NOTE, .a = (uint8_t)(60 + i), .b = 100, .v = 400 };
+        it[i] = (aud_item_t){ .tick = (uint32_t)i * 960, .kind = AUD_IT_NOTE, .a = (uint8_t)(60 + i), .b = 100, .v = 800 };
     }
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, it, 4, &(aud_edit_opts_t){ .at = 480 });
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, it, 4, &(aud_edit_opts_t){ .at = 960 });
     h_render_ms(500 + 200);                     // the first note is sounding
     uint32_t c0 = aud_clock(H.e);
     CHECK(aud_transport_run(H.e, false), "post");
@@ -734,8 +734,8 @@ TEST(test_transport_freeze_reset_tempo)
     CHECK(!st.running, "stats say the transport runs");
     // An immediate note still works frozen (an audition), and an edit made frozen applies at once.
     uint32_t pre = aud_note_on(H.e, 0, 80, 100, 0, NULL, 0);
-    aud_item_t extra = { .tick = 0, .kind = AUD_IT_NOTE, .a = 90, .b = 100, .v = 100 };
-    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &extra, 1, &(aud_edit_opts_t){ .at = c1 + 2000 });
+    aud_item_t extra = { .tick = 0, .kind = AUD_IT_NOTE, .a = 90, .b = 100, .v = 200 };
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &extra, 1, &(aud_edit_opts_t){ .at = c1 + 4000 });
     h_render_ms(100);
     aud_stats(H.e, &st);
     CHECK(voice_of(pre) != NULL && st.tl_free == AUD_TL_NODES - 4, "audition %d, free %u", voice_of(pre) != NULL, st.tl_free);
@@ -744,7 +744,7 @@ TEST(test_transport_freeze_reset_tempo)
     aud_transport_run(H.e, true);
     h_render_ms(1200);
     const trace_ev_t *s61 = h_find(AUD_TRACE_START, 0, 61, 0);
-    CHECK(s61 && s61->tick == 960, "after resume the next note started at tick %u, want 960", s61 ? s61->tick : 0);
+    CHECK(s61 && s61->tick == 1920, "after resume the next note started at tick %u, want 1920", s61 ? s61->tick : 0);
     CHECK(h_count(AUD_TRACE_START, 0, 60) == 1, "the released note restarted");
     // Reset: the playhead goes to 0 (clock and timelines), frozen or not.
     aud_transport_run(H.e, false);
@@ -763,7 +763,7 @@ TEST(test_transport_freeze_reset_tempo)
     h_render(1000);
     uint32_t t0 = aud_clock(H.e);
     int64_t at = aud_transport(H.e, 180 * AUD_ONE, 0, 0, AUD_QUANT_NOW);
-    CHECK(at >= t0 && at <= t0 + 12, "tempo applies at +%lld ticks", (long long)(at - t0));
+    CHECK(at >= t0 && at <= t0 + 24, "tempo applies at +%lld ticks", (long long)(at - t0));
     uint32_t last = t0;
     int jumps = 0;
     for (int i = 0; i < 3000; i++) {
@@ -773,8 +773,8 @@ TEST(test_transport_freeze_reset_tempo)
         last = c;
     }
     CHECK(jumps == 0, "the clock jumped %d times at the tempo change", jumps);
-    double ticks = (double)(last - t0), want = 3000.0 / (32000.0 * 60 / (180 * 480.0)) + 1;
-    CHECK(fabs(ticks - want) < 14 + 8, "ticks %.0f over 3000 samples, expected about %.0f", ticks, want);
+    double ticks = (double)(last - t0), want = 3000.0 / (32000.0 * 60 / (180 * 960.0)) + 1;
+    CHECK(fabs(ticks - want) < 28 + 16, "ticks %.0f over 3000 samples, expected about %.0f", ticks, want);
     H.block = 256;
 }
 
@@ -789,8 +789,8 @@ TEST(test_configure_atomic)
         aud_note_on(H.e, ch, 50 + ch, 100, 0, NULL, 0);
     }
     aud_cc(H.e, 2, 74, 10, 0);
-    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 100 };
-    aud_edit(H.e, AUD_ED_INSERT, 3, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 4000 });
+    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 200 };
+    aud_edit(H.e, AUD_ED_INSERT, 3, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 8000 });
     h_render_ms(100);
     uint32_t clock = aud_clock(H.e);
     uint8_t chans[6] = { 0, 1, 2, 3, 4, 5 };

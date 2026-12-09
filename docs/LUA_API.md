@@ -1232,22 +1232,24 @@ song:stop()                            -- and back to the start
 ```
 
 **Clock, grid and timelines.** The engine counts ticks of a tempo clock locked
-to the sample clock (no drift); a bar is `ppqn * beats` ticks. Each channel has
+to the sample clock; a bar is `ppqn * beats` ticks. The default is 960 ppqn in 4/4 at
+120 BPM, so a beat is 960 ticks, a 16th is 240, a 256th is 15 and a bar is 3840; an app can
+set another `ppqn` (24 to 960) with `audio.transport`, which restarts the transport. Each channel has
 a timeline of scheduled items that the mixer plays on time; edits land on a
 grid boundary, so streaming music is "write the next bar before it starts".
 
 ```lua
-audio.transport{bpm = 120, ppqn = 480, beats = 4, quant = "bar"}   -- -> the tick the tempo applies at
-local g = audio.grid()                 -- {ppqn = 480, beat = 480, bar = 1920, bpm = 120}
+audio.transport{bpm = 120, ppqn = 960, beats = 4, quant = "bar"}   -- -> the tick the tempo applies at (ppqn 960 is the default)
+local g = audio.grid()                 -- {ppqn = 960, beat = 960, bar = 3840, bpm = 120}
 local t = audio.clock()                -- tick being rendered now
 local heard = audio.heard()            -- tick at the jack now (behind clock by the output latency)
 local at = (t // g.bar + 2) * g.bar    -- the bar after next
 audio.insert(0, {                      -- item ticks count from the edit's tick
-  {0,   "note", 36, 110, 240},         -- tick, "note", note, velocity, length in ticks
-  {480, "note", 38, 100, 120, id = 1}, -- id: a name for the note inside this edit
-  {480, "param", "cutoff", 0.8, ref = 1},   -- ref: that note only
-  {960, "cc", 74, 90},
-  {960, "bend", 0.5}, {1200, "pressure", 0.3}, {1440, "program", 2},
+  {0,   "note", 36, 110, 480},         -- tick, "note", note, velocity, length in ticks
+  {960, "note", 38, 100, 240, id = 1}, -- id: a name for the note inside this edit
+  {960, "param", "cutoff", 0.8, ref = 1},   -- ref: that note only
+  {1920, "cc", 74, 90},
+  {1920, "bend", 0.5}, {2400, "pressure", 0.3}, {2880, "program", 2},
 }, {at = at})                          -- -> the tick it applies at
 audio.update(0, at, at + g.bar, items, {quant = "bar", trim = false})   -- replace what starts in [from, to)
 audio.delete(0, at, at + g.bar, {quant = "beat"})
@@ -1262,10 +1264,10 @@ audio.transport{bpm = 150, quant = "now"}   -- tempo change at once (within a bl
 **Note items.** A note item is one timeline node and carries the whole note:
 
 ```lua
-{480, "note", 60, 100, 240, params = {cutoff = 0.4, pan = -0.3, fm_depth = 0.2, echo = 120}}
-{480, "note", {60, 64, 67}, 100, 480}                          -- a chord: three voices at once
-{480, "note", {60, 64, 67}, 100, 480, mode = "arp", step = 120}   -- one note per 120 ticks, cycling, until the length is up
-{480, "note", {60, 72}, 100, 480, mode = "slide", step = 240}     -- one voice gliding through the notes
+{960, "note", 60, 100, 480, params = {cutoff = 0.4, pan = -0.3, fm_depth = 0.2, echo = 240}}
+{960, "note", {60, 64, 67}, 100, 960}                          -- a chord: three voices at once
+{960, "note", {60, 64, 67}, 100, 960, mode = "arp", step = 240}   -- one note per 240 ticks, cycling, until the length is up
+{960, "note", {60, 72}, 100, 960, mode = "slide", step = 480}     -- one voice gliding through the notes
 ```
 
 `params` is up to 11 parameters (by name) that apply from the note's first

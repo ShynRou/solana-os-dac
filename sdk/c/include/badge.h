@@ -1431,7 +1431,7 @@ typedef struct {
 } audio_stats_t;
 
 typedef struct {
-    int32_t ppqn, beat, bar; // ticks: a bar is ppqn * beats
+    int32_t ppqn, beat, bar; // ticks: a bar is ppqn * beats (default: 960, 960, 3840)
     float bpm;
 } audio_grid_t;
 
@@ -1740,7 +1740,7 @@ static inline int audio_stop(int channel)
 }
 
 // The tick clock (docs/LUA_API.md "Clock, grid and timelines").
-static inline int audio_transport(float bpm, int ppqn, int beats) // 0 leaves ppqn or beats as they are
+static inline int audio_transport(float bpm, int ppqn, int beats) // 0 leaves ppqn or beats as they are (default 960 ppqn)
 {
     badge__fn("audio.transport");
     sos_new_table();

@@ -47,21 +47,21 @@ check("cc", audio.cc(0, 74, 90) == true)
 check("bend", audio.bend(0, 0.5) == true)
 check("nrpn", audio.nrpn(0, 1, 40) == true)
 check("map_cc", audio.map_cc(0, 16, "vibrato_rate", 0.1, 12) == true)
-local g0 = audio.transport{bpm = 120, ppqn = 480, beats = 4}
+local g0 = audio.transport{bpm = 120, beats = 4}      -- ppqn left out: the default is 960
 local g = audio.grid()
-check("grid", g.bar == 1920 and g.beat == 480 and g.ppqn == 480 and math.abs(g.bpm - 120) < 0.01,
+check("grid", g.bar == 3840 and g.beat == 960 and g.ppqn == 960 and math.abs(g.bpm - 120) < 0.01,
   ("%d %d %d %.2f"):format(g.bar, g.beat, g.ppqn, g.bpm))
-local at = audio.insert(1, {{0, "note", 48, 100, 240}, {480, "cc", 74, 30}, {960, "param", "cutoff", 0.4}},
+local at = audio.insert(1, {{0, "note", 48, 100, 480}, {960, "cc", 74, 30}, {1920, "param", "cutoff", 0.4}},
                         {quant = "bar"})
 check("insert on the bar", math.type(at) == "integer" and at % g.bar == 0, at)
 check("bad item", not pcall(audio.insert, 1, {{0, "chord"}}))
-check("note item params", math.type(audio.insert(1, {{0, "note", 60, 100, 240, params = {cutoff = 0.4, tilt = -1, echo = 120}}},
+check("note item params", math.type(audio.insert(1, {{0, "note", 60, 100, 480, params = {cutoff = 0.4, tilt = -1, echo = 240}}},
                                                    {quant = "tick"})) == "integer")
-check("note item chord", math.type(audio.insert(1, {{0, "note", {60, 64, 67}, 100, 240, mode = "arp", step = 60}},
+check("note item chord", math.type(audio.insert(1, {{0, "note", {60, 64, 67}, 100, 480, mode = "arp", step = 120}},
                                                  {quant = "now"})) == "integer")
-check("note item slide", math.type(audio.insert(1, {{0, "note", {60, 72}, 100, 240, mode = "slide"}})) == "integer")
-check("note item too many notes", not pcall(audio.insert, 1, {{0, "note", {60, 61, 62, 63, 64}, 100, 240}}))
-check("note item bad mode", not pcall(audio.insert, 1, {{0, "note", {60, 61}, 100, 240, mode = "strum"}}))
+check("note item slide", math.type(audio.insert(1, {{0, "note", {60, 72}, 100, 480, mode = "slide"}})) == "integer")
+check("note item too many notes", not pcall(audio.insert, 1, {{0, "note", {60, 61, 62, 63, 64}, 100, 480}}))
+check("note item bad mode", not pcall(audio.insert, 1, {{0, "note", {60, 61}, 100, 480, mode = "strum"}}))
 check("stop channel", math.type(audio.stop{channel = 1}) == "integer")
 check("mute", audio.mute(1, true) == true and audio.mute(1, false) == true)
 check("level", audio.level(1, 0.5) == true)
@@ -73,6 +73,11 @@ check("transport reset", audio.transport{reset = true} == true)
 check("transport resume", audio.transport{run = true} == true)
 check("tempo now", math.type(audio.transport{bpm = 150, quant = "now"}) == "integer")
 audio.transport{bpm = 120}
+audio.transport{ppqn = 480}                -- an explicit ppqn is honored
+g = audio.grid()
+check("explicit ppqn", g.ppqn == 480 and g.beat == 480 and g.bar == 1920, ("%d %d %d"):format(g.ppqn, g.beat, g.bar))
+audio.transport{ppqn = 960}
+check("ppqn back to 960", audio.grid().bar == 3840)
 audio.assign(3, poly)
 local chord = audio.chord(3, {48, 52, 55, 60, 64}, 90, 0, 20)
 check("chord handles", type(chord) == "table" and #chord == 5 and math.type(chord[1]) == "integer", chord and #chord)

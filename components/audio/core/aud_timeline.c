@@ -112,7 +112,7 @@ void aud_tl_set_tempo(aud_engine_t *e, uint32_t bpm_q16)
     uint64_t num = (uint64_t)e->rate * 60u << 32;
     uint64_t den = (uint64_t)bpm_q16 * e->ppqn;
     uint32_t old = e->spt;
-    e->spt = (uint32_t)(num / den);
+    e->spt = (uint32_t)((num + den / 2) / den);   // rounded: the error per tick is at most half a Q16 step
     if (e->spt < AUD_ONE) {
         e->spt = AUD_ONE;                   // at least a sample per tick
     }
