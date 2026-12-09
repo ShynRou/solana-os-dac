@@ -520,6 +520,7 @@ static void switch_to(const os_app_t *app)
     lv_obj_scroll_to(s_root, 0, 0, LV_ANIM_OFF);
     repin_display_events();         // the app's memory is free now
     s_app = app;
+    idle_input();                   // auto-dim only counts on the launcher: restart the count on every switch
     lv_label_set_text(s_title, app == &os_launcher ? "Solana OS" : app->name);
     ESP_LOGI(TAG, "app: %s", app->id);
     if (app->on_enter) {
@@ -973,7 +974,8 @@ static void os_task(void *arg)
         }
         if (now >= next_tick) {
             next_tick = now + OS_TICK_MS;
-            if (os_idle_poll(&s_idle, now)) {
+            // Auto-dim is for the launcher only: never dim while an app is open.
+            if (s_app == &os_launcher && os_idle_poll(&s_idle, now)) {
                 bsp_backlight_level(OS_DIM_PCT);
             }
             if (s_app->on_tick) {
