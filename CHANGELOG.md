@@ -8,6 +8,11 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio timeline node count follows one setting** (`components/audio/`): `core/aud.h` still defaulted to
+  1024 nodes, so any build that did not get `CONFIG_SOLANA_AUDIO_TIMELINE_NODES` (an sdkconfig from before the
+  option existed, the emulator) asked for 1024. The `aud.h` default is now 384, matching Kconfig, the audio
+  CMake step stops the build if the option is missing, and the host tests pin 1024 themselves. A checkout with an
+  old `sdkconfig` needs it deleted (or `idf.py reconfigure`) once to pick up the option.
 - **Auto-dim pauses while an app is open** (`main/core/os.c`): the screen only dims on the launcher.
   Every app switch (including a force close) restores the screen and restarts the idle count.
 - **Audio engine fits the badge's free RAM** (`components/audio/`): the timeline node pool is its own

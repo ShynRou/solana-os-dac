@@ -38,8 +38,12 @@
 #define AUD_PROGRAMS        32          // program-change map entries
 #define AUD_MAPS            8           // audio.map_cc bindings per channel
 #define AUD_MAP_DEFS        64          // map_cc definitions per run
+// Timeline items the build asks for, all channels (48 bytes each, internal RAM).
+// The badge build overrides this with CONFIG_SOLANA_AUDIO_TIMELINE_NODES
+// (components/audio/CMakeLists.txt); this default is what the emulator and the
+// host tests get, and it matches that option's Kconfig default (384).
 #ifndef AUD_TL_NODES
-#define AUD_TL_NODES        1024        // timeline items the build asks for, all channels (48 bytes each, internal RAM)
+#define AUD_TL_NODES        384
 #endif
 #ifndef AUD_TL_NODES_MIN
 #define AUD_TL_NODES_MIN    256         // the fewest the badge runs with: one full edit (AUD_STAGE_ITEMS) fits
