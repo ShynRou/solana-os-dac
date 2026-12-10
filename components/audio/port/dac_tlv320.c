@@ -23,6 +23,7 @@ static const char *TAG = "dac";
 
 static i2c_master_dev_handle_t s_dev;
 static uint8_t s_pr, s_ndac, s_mdac;
+static bool s_muted;                        // fade_out() done, fade_in() not yet
 
 typedef struct {
     uint32_t rate;
@@ -117,6 +118,7 @@ static esp_err_t fade_in(void)
     TRY(wr(P0_VOL_CTRL, VOL_SOFT_STEP));
     TRY(wr(P0_LVOL, 0));
     TRY(wr(P0_RVOL, 0));
+    s_muted = false;
     return ESP_OK;
 }
 
@@ -132,7 +134,19 @@ static esp_err_t fade_out(void)
     TRY(page(1));
     TRY(wr(P1_HPL_DRV, 0x00));              // driver mute before it powers down
     TRY(wr(P1_HPR_DRV, 0x00));
+    s_muted = true;
     return ESP_OK;
+}
+
+// Silence-driven mute (the mixer calls it when every block in the DMA ring is zero): same sequence as the
+// sleep fade, but the PLL, DAC and drivers stay powered, so unmuting costs a few I2C writes and an ~8 ms ramp
+// instead of the 170 ms driver power-on.
+esp_err_t dac_mute(bool muted)
+{
+    if (!s_dev || !s_pr || muted == s_muted) {
+        return ESP_OK;
+    }
+    return muted ? fade_out() : fade_in();
 }
 
 bool dac_probe(void)

@@ -8,6 +8,10 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **The DAC is muted while the mixer output is silent** (`components/audio`, `CONFIG_SOLANA_AUDIO_AUTOMUTE`, default on): once every block in the
+  DMA ring is all zeros the mixer task mutes the DAC and headphone drivers (they stay powered); the first non-silent block unmutes them
+  before it is written (about 8 ms ramp, hidden by the ring's own 48 ms, so no added latency). Removes the analog idle hiss while an app
+  keeps the transport running with nothing sounding (the 10 s power-down never fires then). Not tested on a badge.
 - **`audio_update` item ticks are documented as counting from `from`** (`sdk/c/include/badge.h`, `docs/C_API.md`): the header said
   "absolute", but the engine (and the Lua `audio.update`) adds `from` to every item tick. An app that followed the header lost the
   edited bar and left its items queued far ahead until the timeline pool filled. No engine change; a host test now pins the behaviour.

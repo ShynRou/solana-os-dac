@@ -64,6 +64,14 @@ config SOLANA_AUDIO_SILENCE_S
     default 10
     range 1 600
 
+config SOLANA_AUDIO_AUTOMUTE
+    bool "Mute the DAC output while the mixer output is silent"
+    default y
+    help
+        When every block queued in the DMA ring is all zeros, the DAC and its
+        headphone drivers are muted (they stay powered), which removes their
+        analog idle noise. The next non-silent block unmutes them first.
+
 config SOLANA_AUDIO_DMA_BLOCKS
     int "I2S DMA blocks of 256 frames"
     default 6
