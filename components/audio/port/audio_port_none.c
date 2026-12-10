@@ -6,6 +6,6 @@ int audio_port_start(uint32_t rate, int channels, int block) { return -1; }
 int audio_port_write(const int16_t *pcm, int frames, uint32_t timeout_ms) { return 0; }
 void audio_port_stop(void) {}
 void audio_port_sleep(bool asleep) {}
-void audio_port_mute(bool muted) {}
+bool audio_port_mute(bool muted) { return true; }
 uint32_t audio_port_underruns(void) { return 0; }
 uint32_t audio_port_latency(void) { return 0; }

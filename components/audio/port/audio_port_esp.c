@@ -112,11 +112,12 @@ void audio_port_sleep(bool asleep)
     }
 }
 
-void audio_port_mute(bool muted)
+bool audio_port_mute(bool muted)
 {
-    if (s_tx && s_enabled) {
-        dac_mute(muted);
+    if (!s_tx || !s_enabled) {
+        return true;                // asleep: waking brings the DAC back unmuted
     }
+    return dac_mute(muted) == ESP_OK;
 }
 
 uint32_t audio_port_underruns(void)

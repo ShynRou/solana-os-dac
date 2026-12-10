@@ -1434,6 +1434,11 @@ int main(int argc, char **argv)
     RUN(test_transport_freeze_reset_tempo);
     RUN(test_configure_atomic);
     RUN(test_pulse_width_ignored_off_pulse);
+    RUN(test_pitch_gain_curve);
+    RUN(test_pitch_comp_levels);
+    RUN(test_bass_harmonics);
+    RUN(test_automute_policy);
+    RUN(test_automute_i2c_errors);
     golden(update);
     cpu_figure();
     h_free();

@@ -319,6 +319,7 @@ static bool voice_begin(aud_engine_t *e, aud_voice_t *v)
     v->tilt_prev = 0;
     v->fm_phase = 0;
     v->fm_dev = 0;
+    v->harm = 0;
     v->fm_ratio = AUD_ONE;
     v->age = 0;
     v->env = ENV_ATTACK;
@@ -744,6 +745,96 @@ static void osc(aud_voice_t *v, int16_t *t, int n, uint32_t step, uint32_t pw, c
     v->phase = ph;
 }
 
+// ---------------------------------------------------------------------------
+// Pitch loudness
+//
+// A bare synth plays every note at the same amplitude, but the ear does not hear it so: by the ISO 226:2003
+// equal-loudness contours (60 phon, relative to 1 kHz) a 63 Hz tone needs about 26 dB more level than 1 kHz
+// to sound as loud, 32 Hz about 39 dB; the ear is most sensitive at 2.5 to 4 kHz (about 3 dB more than at
+// 1 kHz). Small earbuds add their own bass roll-off below 100 to 200 Hz. So low notes vanish and high ones
+// pierce. Keyboards and tracker players fix that with a keyboard-follow level curve; this is that curve.
+//
+// The curve is in dB against MIDI note, 0 dB at AUD_PGAIN_REF (C5, 523 Hz, the middle of what the badge
+// plays), linear in dB between the points and flat beyond the ends. It follows roughly half of the equal-
+// loudness difference (full compensation would need +26 dB at 63 Hz: no headroom and speaker excursion),
+// with the boost capped at AUD_PGAIN_MAX_DB. The cap is chosen so a lone voice stays below full scale:
+// AUD_VOICE_SCALE 0.35 * 10^(9/20) = 0.99. The highs lose up to 10 dB: above the 1 kHz octave the ear and the
+// small drivers get steadily harsher, and a note's top harmonics are in the most sensitive range.
+// Tune by editing the table; each entry is {MIDI note, dB * 10}.
+#define AUD_PGAIN_MAX_DB10  90          // the cap on the boost: +9 dB
+static const struct { int16_t note, db10; } s_pgain[] = {
+    { 0, AUD_PGAIN_MAX_DB10 },
+    { 24, AUD_PGAIN_MAX_DB10 },         // 32.7 Hz
+    { 36, AUD_PGAIN_MAX_DB10 },         // C2, 65 Hz
+    { 48, 70 },                         // 131 Hz
+    { 60, 30 },                         // C4, 262 Hz
+    { 72, 0 },                          // C5, 523 Hz: the reference
+    { 84, -15 },                        // 1047 Hz
+    { 96, -40 },                        // 2093 Hz
+    { 108, -70 },                       // 4186 Hz
+    { 120, -90 },                       // 8372 Hz
+    { 127, -100 },                      // 12.5 kHz
+};
+
+// Bass harmonics. A sine or triangle below AUD_BASS_HARM_TOP is too low for small headphones to reproduce:
+// its 2nd and 3rd harmonics are added (and the sum normalised), so the pitch is still heard through the
+// harmonics ("missing fundamental") when the fundamental itself is not. The weight of each harmonic grows
+// linearly from 0 at AUD_BASS_HARM_TOP to AUD_BASS_HARM_MAX at AUD_BASS_HARM_FULL. Pulse and saw already
+// carry harmonics; samples and noise are left alone.
+#define AUD_BASS_HARM_TOP   36          // MIDI note: C2, 65 Hz
+#define AUD_BASS_HARM_FULL  12          // C0.., 16 Hz
+#define AUD_BASS_HARM_MAX   (AUD_ONE * 6 / 10)
+
+uint32_t aud_pitch_gain_q16(int32_t pitch)
+{
+    int32_t n = pitch >> 8, f = pitch & 255;     // note, 1/256
+    int32_t db10x256 = s_pgain[0].db10 * 256;
+    const int cnt = (int)(sizeof(s_pgain) / sizeof(s_pgain[0]));
+    if (pitch >= s_pgain[cnt - 1].note * 256) {
+        db10x256 = s_pgain[cnt - 1].db10 * 256;
+    } else if (pitch > 0) {
+        for (int i = 1; i < cnt; i++) {
+            if (n < s_pgain[i].note) {
+                int32_t span = (s_pgain[i].note - s_pgain[i - 1].note) * 256;
+                int32_t at = (n - s_pgain[i - 1].note) * 256 + f;
+                db10x256 = s_pgain[i - 1].db10 * 256 +
+                           (int32_t)(((int64_t)(s_pgain[i].db10 - s_pgain[i - 1].db10) * 256 * at) / span);
+                break;
+            }
+        }
+    }
+    // dB -> octaves of amplitude (/ 6.0206) -> 1/256 semitone (* 3072): 510.25 per dB
+    return aud_pitch_ratio_q16((int32_t)(((int64_t)db10x256 * 5103) / 25600));
+}
+
+uint32_t aud_bass_harm_q16(int32_t pitch)
+{
+    int32_t top = AUD_BASS_HARM_TOP * 256, full = AUD_BASS_HARM_FULL * 256;
+    if (pitch >= top) {
+        return 0;
+    }
+    if (pitch <= full) {
+        return AUD_BASS_HARM_MAX;
+    }
+    return (uint32_t)(((int64_t)(top - pitch) * AUD_BASS_HARM_MAX) / (top - full));
+}
+
+// y = (x + h * T2(x) + h * T3(x)) / (1 + 2h) on a sine x: 2nd harmonic cos 2t = 1 - 2x^2 (no DC), 3rd
+// harmonic sin 3t = 3x - 4x^3. For a triangle it is the same shaper, applied to the triangle.
+static void bass_harmonics(int16_t *t, int n, uint32_t h)
+{
+    int32_t norm = (int32_t)(((int64_t)AUD_ONE * AUD_ONE) / (AUD_ONE + 2 * (int64_t)h));   // Q16
+    for (int i = 0; i < n; i++) {
+        int32_t x = t[i];                                            // Q15
+        int32_t x2 = (x * x) >> 15;                                  // Q15
+        int32_t x3 = (x2 * x) >> 15;
+        int32_t t2 = 32768 - 2 * x2;
+        int32_t t3 = 3 * x - 4 * x3;
+        int64_t y = (int64_t)x * AUD_ONE + (int64_t)h * (t2 + t3);
+        t[i] = (int16_t)aud_clampi((int32_t)((y * norm) >> 32), -32767, 32767);
+    }
+}
+
 // Returns false when a one-shot ran out (the voice ends).
 static bool sampler(aud_voice_t *v, int16_t *t, int n, uint32_t step, bool loop)
 {
@@ -814,6 +905,9 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
             alive = sampler(v, t, n, v->step, v->smp->loop_end > v->smp->loop_start);
         } else {
             osc(v, t, n, v->step, (uint32_t)aud_eff(e, v, AUD_P_PW) << 16, NULL, v->fm_dev, v->fm_ratio);
+            if (v->harm) {
+                bass_harmonics(t, n, v->harm);
+            }
         }
     } else {
         ramps_advance(e, v, n);
@@ -891,6 +985,9 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
         g = aud_mul16(g, (int32_t)((uint32_t)c->expr * c->expr * 65536u / 16129u));
         g = aud_mul16(g, c->gain);
         g = aud_mul16(g, AUD_VOICE_SCALE);
+        if (!v->is_sample && !e->pitch_comp_off) {
+            g = aud_mul16(g, (int32_t)aud_pitch_gain_q16(pitch));
+        }
         if (e->nch == 2) {
             int32_t pan = aud_eff(e, v, AUD_P_PAN);
             int idx = 64 + (int)(((int64_t)pan * 64) >> 16);
@@ -914,6 +1011,10 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
             v->fm_dev = fmd;
             v->fm_ratio = fmr;
             osc(v, t, n, step, (uint32_t)aud_eff(e, v, AUD_P_PW) << 16, sa, fmd, fmr);
+            v->harm = e->pitch_comp_off || (v->wave != AUD_WAVE_SINE && v->wave != AUD_WAVE_TRI) ? 0 : aud_bass_harm_q16(pitch);
+            if (v->harm) {
+                bass_harmonics(t, n, v->harm);
+            }
         }
         // Filter: Chamberlin state-variable, fixed point. LP: the low-pass
         // output. Tilt: the low-pass (tilt < 0) or high-pass (tilt > 0)

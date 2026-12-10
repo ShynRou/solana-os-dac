@@ -120,9 +120,10 @@ void audio_port_sleep(bool asleep)
     emu_audio_suspend(asleep);
 }
 
-void audio_port_mute(bool muted)
+bool audio_port_mute(bool muted)
 {
     (void)muted; // the emulator has no analog stage to quiet
+    return true;
 }
 
 uint32_t audio_port_underruns(void)

@@ -149,6 +149,31 @@ Interface I2S, 16 bit, BCLK and WCLK inputs; DACs to the headphone mixer
 amplifiers; headphone drivers on at 1.65 V common mode; class-D off. The start
 reads back J, NDAC and the data path and fails if they differ.
 
+Auto-mute (`core/aud_automute.h`, `CONFIG_SOLANA_AUDIO_AUTOMUTE`): the mixer mutes the DAC after 500 ms of
+silence, where silence is a block whose peak is at most 2 LSB (a decaying tail leaves stray +-1 samples; an
+exact-zero test let them restart the count and cycle the mute, which is audible as crackle), and unmutes on
+the first block above that. A failed I2C transfer is retried, never believed.
+
+## Pitch loudness
+
+Synthesized voices (not samples) get a pitch-dependent gain and, for low sines and triangles, bass harmonics
+(`aud_voice.c`, "Pitch loudness"; `aud_set_pitch_comp(e, false)` turns both off, the host harness does so
+for the older tests). Why: by the ISO 226:2003 equal-loudness contours a 63 Hz tone needs about 26 dB more
+level than 1 kHz to sound as loud (32 Hz: about 39 dB), the ear is about 3 dB more sensitive at 2.5 to 4 kHz,
+and earbuds roll off below 100 to 200 Hz. The curve, in dB against MIDI note, 0 dB at C5 (523 Hz):
+
+| note | 0 to 36 (C2, 65 Hz) | 48 | 60 (C4) | 72 (C5) | 84 | 96 | 108 | 120 | 127 |
+|---|---|---|---|---|---|---|---|---|---|
+| dB | +9 | +7 | +3 | 0 | -1.5 | -4 | -7 | -9 | -10 |
+
+About half of the equal-loudness difference, boost capped at +9 dB: with `AUD_VOICE_SCALE` 0.35 a lone voice
+at full velocity and volume then peaks at 0.99 of full scale (the host test checks it). The table is `s_pgain`
+in `aud_voice.c`. Below C2 a sine or triangle gets its 2nd and 3rd harmonic (weight 0 at C2, 0.6 each at C0
+and below, sum normalised) so the pitch is heard through the harmonics when the fundamental is not played
+by the headphones. Pulse and saw already have harmonics. Below about 30 Hz the physics wins: those notes
+are heard as their harmonics only. Unverified on a badge: the curve is from the standard and the ear, not
+measured on the badge's headphone output.
+
 ## Wiring (spec phase 0)
 
 | Signal | Badge | DAC board |

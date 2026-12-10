@@ -105,6 +105,7 @@ typedef struct {
     uint8_t echo;           // an echo repeat: stolen first
     uint32_t fm_phase;      // the FM modulator's phase
     uint32_t fm_ratio, fm_dev;  // the last segment's (Q16), kept for the kill fade
+    uint32_t harm;              // bass harmonics weight (Q16), kept for the kill fade
     int32_t tilt_prev;      // the tilt weight the last segment ended on, Q16
     uint32_t serial;
     uint32_t age;           // samples since the note started (vibrato delay)
@@ -349,6 +350,7 @@ struct aud_engine {
     uint32_t master, master_target; // Q16
     uint32_t lim_gain;              // Q16
     bool dither;
+    bool pitch_comp_off;            // pitch loudness compensation (aud_pitch_gain_q16) is on unless set
     uint32_t dither_rng;
     uint32_t idle;                  // frames since anything sounded or was pending
 
@@ -365,7 +367,11 @@ struct aud_engine {
 // Between the core's files
 
 // aud_engine.c
-uint32_t aud_pitch_ratio_q16(int32_t p);    // 2^(p / 3072), p in 1/256 semitone
+uint32_t aud_pitch_ratio_q16(int32_t p);
+// Pitch loudness compensation (see aud_voice.c, "Pitch loudness"): the gain, Q16, a synthesized voice at
+// `pitch` (1/256 semitone, MIDI note * 256) gets, and the weight (Q16) of the bass harmonics added to it.
+uint32_t aud_pitch_gain_q16(int32_t pitch);
+uint32_t aud_bass_harm_q16(int32_t pitch);    // 2^(p / 3072), p in 1/256 semitone
 int32_t aud_tri_lfo(uint32_t phase);
 static inline int32_t aud_mul16(int32_t a, int32_t b)
 {
