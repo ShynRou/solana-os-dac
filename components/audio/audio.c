@@ -32,6 +32,7 @@
 #include "sdkconfig.h"
 #include "audio.h"
 #include "audio_port.h"
+#include "aud_automute.h"
 
 #ifndef CONFIG_SOLANA_AUDIO_POOL_KB
 #define CONFIG_SOLANA_AUDIO_POOL_KB     1024
@@ -152,11 +153,11 @@ static void mixer_task(void *arg)
     uint32_t silence = (uint32_t)CONFIG_SOLANA_AUDIO_SILENCE_S * s_rate;
     uint32_t avg = 0;
 #if CONFIG_SOLANA_AUDIO_AUTOMUTE
-    // The DAC is muted once every block still in the DMA ring is silent (so no queued sound is cut off),
-    // and unmuted before the first non-silent block is written. The ring is full of silence then, so the
-    // unmute and its ramp finish before that block plays: no added latency.
-    uint32_t silent_blocks = 0;
-    bool dac_muted = false;
+    // The DAC is muted after AUD_AUTOMUTE_HOLD_MS of silence (core/aud_automute.h) and unmuted before the
+    // first audible block is written. The ring is full of silence then, so the unmute and its ramp finish
+    // before that block plays: no added latency.
+    aud_automute_t mute;
+    aud_automute_init(&mute, s_rate, BLOCK, CONFIG_SOLANA_AUDIO_DMA_BLOCKS);
 #endif
     while (!atomic_load(&s_quit)) {
         if (atomic_load(&s_asleep)) {
@@ -168,8 +169,7 @@ static void mixer_task(void *arg)
             audio_port_sleep(false);
             atomic_store(&s_asleep, false);
 #if CONFIG_SOLANA_AUDIO_AUTOMUTE
-            silent_blocks = 0;
-            dac_muted = false;                  // waking ends with the DAC unmuted
+            aud_automute_init(&mute, s_rate, BLOCK, CONFIG_SOLANA_AUDIO_DMA_BLOCKS);   // waking ends unmuted
 #endif
         }
         unsigned k = atomic_load(&s_kick);
@@ -185,25 +185,14 @@ static void mixer_task(void *arg)
             atomic_store(&s_cpu_peak, pct);
         }
 #if CONFIG_SOLANA_AUDIO_AUTOMUTE
-        bool silent = true;
+        int pk = 0;
         for (int i = 0; i < BLOCK * s_chans; i++) {
-            if (s_buf[i]) {
-                silent = false;
-                break;
+            int x = s_buf[i] < 0 ? -s_buf[i] : s_buf[i];
+            if (x > pk) {
+                pk = x;
             }
         }
-        if (silent) {
-            if (++silent_blocks > CONFIG_SOLANA_AUDIO_DMA_BLOCKS + 1 && !dac_muted) {
-                audio_port_mute(true);
-                dac_muted = true;
-            }
-        } else {
-            silent_blocks = 0;
-            if (dac_muted) {
-                audio_port_mute(false);
-                dac_muted = false;
-            }
-        }
+        aud_automute_block(&mute, pk, audio_port_mute);
 #endif
         audio_port_write(s_buf, BLOCK, WRITE_TIMEOUT);
         if (aud_idle_frames(s_eng) >= silence && atomic_load(&s_kick) == k) {

@@ -17,7 +17,8 @@ int audio_port_write(const int16_t *pcm, int frames, uint32_t timeout_ms);
 void audio_port_stop(void);
 void audio_port_sleep(bool asleep);                         // DAC power down / up (FR-5)
 // Mute / unmute the output stage while it stays powered (no PLL or driver restart): the DAC's analog
-// noise floor is silent while nothing plays. Unmute ramps up in about 8 ms. Idempotent.
-void audio_port_mute(bool muted);
+// noise floor is silent while nothing plays. Unmute ramps up in about 8 ms. Idempotent. Returns false if the
+// DAC did not take it (an I2C error): the caller asks again.
+bool audio_port_mute(bool muted);
 uint32_t audio_port_underruns(void);
 uint32_t audio_port_latency(void);                          // frames between write and the jack

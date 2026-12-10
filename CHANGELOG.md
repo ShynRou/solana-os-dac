@@ -8,6 +8,17 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio: a timeline note's own `attack` is applied** (`aud_voice.c`): the voice's attack ramp was timed when it started, with the patch's attack, before the item's
+  parameters were set on it, so a note with `attack = 1000, decay = 1000, sustain = 0` played a 1 ms attack and a 1 s decay (half the bar it
+  should span, as microstep's maximum attack/decay setting sounded). The ramp is re-timed when the attack parameter arrives on a voice that has not rendered yet.
+- **Audio: crackle after a pause fixed (strongest hypothesis, not tested on a badge)** (`components/audio`): the DAC auto-mute treated a block as silent
+  only if every sample was exactly 0, so the stray +-1 LSB samples of a decaying tail restarted the count and cycled the DAC's mute and unmute
+  (driver and DAC register writes, a ramp, a 15 ms stall of the mixer) over and over: pops and crackle. Silence is now a block peak of at most
+  2 LSB for 500 ms (`core/aud_automute.h`), and only an audible block unmutes. A failed I2C fade is no longer believed (`dac_mute` redoes a fade
+  that did not finish) and is retried, so a failed unmute cannot leave the output stuck quiet.
+- **Audio: pitch loudness compensation** (`aud_voice.c`): synthesized voices get a gain by pitch (+9 dB up to C2, 0 dB at C5, -10 dB at the top; ISO 226
+  based, see the README) and low sines and triangles get 2nd and 3rd harmonics, so notes under C2 are heard on earbuds and high notes stop
+  piercing. `aud_set_pitch_comp(e, false)` turns it off. Not tested on a badge.
 - **The DAC is muted while the mixer output is silent** (`components/audio`, `CONFIG_SOLANA_AUDIO_AUTOMUTE`, default on): once every block in the
   DMA ring is all zeros the mixer task mutes the DAC and headphone drivers (they stay powered); the first non-silent block unmutes them
   before it is written (about 8 ms ramp, hidden by the ring's own 48 ms, so no added latency). Removes the analog idle hiss while an app

@@ -275,6 +275,8 @@ void aud_set_trace(aud_engine_t *e, aud_trace_fn fn, void *ud);
 // [C] Master gain (Q16, smoothed), and whether TPDF dither is on.
 void aud_set_master(aud_engine_t *e, uint32_t gain_q16);
 void aud_set_dither(aud_engine_t *e, bool on);
+// [C] Pitch loudness compensation of synthesized voices (default on; samples are never touched).
+void aud_set_pitch_comp(aud_engine_t *e, bool on);
 // [C] Frames since the last sounding voice or pending event (0 while busy).
 uint32_t aud_idle_frames(const aud_engine_t *e);
 

@@ -862,3 +862,206 @@ TEST(test_pulse_width_ignored_off_pulse)
     aud_pv_t edge[1] = { { AUD_P_PW, 0 } };
     CHECK(render_note(&p, 60, edge, 1, 100) != sq && peak(2000, H.frames) > 0, "pulse at the 5%% edge is silent");
 }
+
+// ---------------------------------------------------------------------------
+// Pitch loudness compensation (aud_voice.c, "Pitch loudness")
+
+static double db_of(uint32_t q16)
+{
+    return 20.0 * log10((double)q16 / 65536.0);
+}
+
+// Amplitude (Q15 units) of the sine at `hz` in the captured block [a, b): a one-bin DFT.
+static double bin_amp(size_t a, size_t b, double hz)
+{
+    double re = 0, im = 0, w = 2 * M_PI * hz / (double)aud_rate(H.e);
+    for (size_t i = a; i < b; i++) {
+        re += pcm_l(i) * cos(w * (double)i);
+        im += pcm_l(i) * sin(w * (double)i);
+    }
+    return 2.0 * sqrt(re * re + im * im) / (double)(b - a);
+}
+
+// A lone sine note at full velocity and volume, `ms` long; returns the steady peak.
+static int comp_peak(int note, bool comp)
+{
+    h_init(48000, 1, 0);
+    aud_set_pitch_comp(H.e, comp);
+    aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 50));
+    aud_note_on(H.e, 0, note, 127, 0, NULL, 0);
+    h_render(24000);
+    return peak(4800, 24000);
+}
+
+TEST(test_pitch_gain_curve)
+{
+    // The curve: reference C5 is 0 dB, the boost is capped at +9 dB, the highs go down, and it is
+    // monotonic (never a louder note higher up).
+    CHECK(fabs(db_of(aud_pitch_gain_q16(72 * 256))) < 0.05, "C5 %.2f dB", db_of(aud_pitch_gain_q16(72 * 256)));
+    double prev = 99;
+    for (int p = 0; p <= 127 * 256; p += 64) {
+        double d = db_of(aud_pitch_gain_q16(p));
+        CHECK(d <= 9.05 && d >= -10.05, "pitch %d: %.2f dB out of the +9 / -10 range", p, d);
+        CHECK(d <= prev + 0.02, "pitch %d: %.2f dB after %.2f: not monotonic", p, d, prev);
+        prev = d;
+    }
+    CHECK(fabs(db_of(aud_pitch_gain_q16(36 * 256)) - 9.0) < 0.1, "C2 %.2f dB", db_of(aud_pitch_gain_q16(36 * 256)));
+    CHECK(fabs(db_of(aud_pitch_gain_q16(0)) - 9.0) < 0.1, "note 0 %.2f dB", db_of(aud_pitch_gain_q16(0)));
+    CHECK(fabs(db_of(aud_pitch_gain_q16(120 * 256)) + 9.0) < 0.1, "note 120 %.2f dB", db_of(aud_pitch_gain_q16(120 * 256)));
+    CHECK(fabs(db_of(aud_pitch_gain_q16(127 * 256)) + 10.0) < 0.1, "note 127 %.2f dB", db_of(aud_pitch_gain_q16(127 * 256)));
+    // Halfway between two points it is halfway in dB.
+    CHECK(fabs(db_of(aud_pitch_gain_q16(66 * 256)) - 1.5) < 0.1, "note 66 %.2f dB", db_of(aud_pitch_gain_q16(66 * 256)));
+    // No harmonics from C2 up, full weight (0.6) at 16 Hz and below.
+    CHECK(aud_bass_harm_q16(36 * 256) == 0 && aud_bass_harm_q16(60 * 256) == 0, "harmonics above C2");
+    CHECK(aud_bass_harm_q16(12 * 256) == 65536 * 6 / 10 && aud_bass_harm_q16(0) == 65536 * 6 / 10, "harmonics at the bottom");
+    CHECK(aud_bass_harm_q16(24 * 256) == 65536 * 3 / 10, "harmonics at C0.. (%u)", aud_bass_harm_q16(24 * 256));
+}
+
+TEST(test_pitch_comp_levels)
+{
+    // Off: the same peak whatever the pitch. On: C2 louder, C5 about the same, highs quieter, by the curve.
+    int off24 = comp_peak(36, false), off72 = comp_peak(72, false), off108 = comp_peak(108, false);
+    CHECK(abs(off24 - off72) < off72 / 20 && abs(off108 - off72) < off72 / 20, "off: %d %d %d", off24, off72, off108);
+    int on36 = comp_peak(36, true), on72 = comp_peak(72, true), on108 = comp_peak(108, true), on120 = comp_peak(120, true);
+    CHECK(abs(on72 - off72) < off72 / 20, "C5 changed: %d vs %d", on72, off72);
+    CHECK(on36 > off72 * 2.6 && on36 < off72 * 2.95, "C2 should be +9 dB (x2.8): %d vs %d", on36, off72);
+    CHECK(on108 < off72 * 0.5 && on108 > off72 * 0.38, "4.2 kHz should be -7 dB (x0.45): %d vs %d", on108, off72);
+    CHECK(on120 < off72 * 0.4 && on120 > off72 * 0.3, "8.4 kHz should be -9 dB (x0.35): %d vs %d", on120, off72);
+    // A lone voice at full velocity and volume never reaches full scale, even boosted (the cap's reason).
+    CHECK(on36 < 32767, "C2 clipped: %d", on36);
+}
+
+TEST(test_bass_harmonics)
+{
+    // A sine at A0 (note 21, 27.5 Hz) is below what earbuds play: with compensation its 2nd and 3rd harmonics
+    // are there, without it they are not, and the peak never clips.
+    double hz = 440.0 / 16.0;
+    h_init(48000, 1, 0);
+    aud_set_pitch_comp(H.e, true);
+    aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 50));
+    aud_note_on(H.e, 0, 21, 127, 0, NULL, 0);
+    h_render(96000);
+    size_t a = 24000, b = 24000 + 48000;                  
+    double f1 = bin_amp(a, b, hz), f2 = bin_amp(a, b, 2 * hz), f3 = bin_amp(a, b, 3 * hz);
+    CHECK(f2 > f1 * 0.35 && f3 > f1 * 0.35, "harmonics %.0f %.0f vs fundamental %.0f", f2, f3, f1);
+    CHECK(peak(a, b) < 32767, "clipped");
+    h_init(48000, 1, 0);
+    aud_set_pitch_comp(H.e, false);
+    aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 50));
+    aud_note_on(H.e, 0, 21, 127, 0, NULL, 0);
+    h_render(96000);
+    CHECK(bin_amp(a, b, 2 * hz) < bin_amp(a, b, hz) * 0.05, "harmonics without compensation");
+}
+
+// ---------------------------------------------------------------------------
+// DAC auto-mute policy (core/aud_automute.h)
+
+#include "../core/aud_automute.h"
+
+static int s_mute_calls, s_mute_fail, s_mute_last;
+static bool fake_mute(bool m)
+{
+    s_mute_calls++;
+    s_mute_last = m;
+    if (s_mute_fail > 0) {
+        s_mute_fail--;
+        return false;
+    }
+    return true;
+}
+
+TEST(test_automute_policy)
+{
+    aud_automute_t m;
+    aud_automute_init(&m, 32000, 256, 6);               // 500 ms = 62 blocks, over the ring's 7
+    CHECK(m.hold_blocks == 62, "hold %u", m.hold_blocks);
+    s_mute_calls = s_mute_fail = 0;
+    for (int i = 0; i < 62; i++) {
+        aud_automute_block(&m, 0, fake_mute);
+    }
+    CHECK(s_mute_calls == 0 && !m.muted, "muted before the hold (%d calls)", s_mute_calls);
+    aud_automute_block(&m, 0, fake_mute);
+    CHECK(s_mute_calls == 1 && m.muted && s_mute_last == 1, "no mute after the hold");
+    // Stray +-1 and +-2 LSB blocks (a decaying tail) while muted: no unmute, no further call. Before the fix
+    // each one restarted the count and every audible-looking block unmuted.
+    for (int i = 0; i < 1000; i++) {
+        aud_automute_block(&m, i % 7 == 0 ? 2 : i % 3 == 0 ? 1 : 0, fake_mute);
+    }
+    CHECK(s_mute_calls == 1 && m.muted, "chatter: %d calls", s_mute_calls);
+    // An audible block unmutes at once, one call, and a later silence needs the whole hold again.
+    aud_automute_block(&m, 3, fake_mute);
+    CHECK(s_mute_calls == 2 && !m.muted && s_mute_last == 0, "no unmute on an audible block");
+    for (int i = 0; i < 62; i++) {
+        aud_automute_block(&m, 1, fake_mute);           // tail blocks count as silence while unmuted too
+    }
+    CHECK(s_mute_calls == 2, "muted again too early");
+    aud_automute_block(&m, 1, fake_mute);
+    CHECK(s_mute_calls == 3 && m.muted, "no second mute");
+    // A tail that keeps poking above the threshold every 40 blocks never reaches the hold: no mute cycling.
+    aud_automute_init(&m, 32000, 256, 6);
+    s_mute_calls = 0;
+    for (int i = 0; i < 4000; i++) {
+        aud_automute_block(&m, i % 40 == 0 ? 5 : 0, fake_mute);
+    }
+    CHECK(s_mute_calls == 0, "cycled %d times", s_mute_calls);
+}
+
+TEST(test_automute_i2c_errors)
+{
+    aud_automute_t m;
+    aud_automute_init(&m, 32000, 256, 6);
+    s_mute_calls = 0;
+    s_mute_fail = 100;                                  // the bus is dead
+    for (int i = 0; i < 400; i++) {
+        aud_automute_block(&m, 0, fake_mute);
+    }
+    CHECK(!m.muted && s_mute_calls == AUD_AUTOMUTE_RETRIES, "retried %d times, not %d", s_mute_calls, AUD_AUTOMUTE_RETRIES);
+    // Sound arrives: the unmute is still tried (the DAC may be half way through a failed fade) until it works.
+    s_mute_calls = 0;
+    s_mute_fail = 2;
+    for (int i = 0; i < 5; i++) {
+        aud_automute_block(&m, 9000, fake_mute);
+    }
+    CHECK(s_mute_calls == 3 && s_mute_last == 0 && m.failures == 0, "unmute retried %d times", s_mute_calls);
+    // Muted for real, then the unmute fails once: it is asked again on the next block.
+    aud_automute_init(&m, 32000, 256, 6);
+    s_mute_fail = 0;
+    for (int i = 0; i < 70; i++) {
+        aud_automute_block(&m, 0, fake_mute);
+    }
+    CHECK(m.muted, "not muted");
+    s_mute_calls = 0;
+    s_mute_fail = 1;
+    aud_automute_block(&m, 9000, fake_mute);
+    CHECK(m.muted, "a failed unmute must not be believed");
+    aud_automute_block(&m, 9000, fake_mute);
+    CHECK(!m.muted && s_mute_calls == 2, "unmute retry: %d", s_mute_calls);
+}
+
+TEST(test_item_attack_is_applied)
+{
+    // A timeline note's own attack (microstep sends attack = decay = 1000 ms, sustain 0) must ramp the note in
+    // over that time: it used to be timed with the patch's attack, so the note was a 1 ms attack and a 1 s
+    // decay: half of the bar it should span.
+    h_init(32000, 1, 0);
+    aud_patch_t p = base_patch(AUD_WAVE_SINE);
+    p.p[AUD_P_ATTACK] = 0;
+    p.p[AUD_P_RELEASE] = 0;
+    aud_assign(H.e, 0, new_patch(&p));
+    aud_transport(H.e, 120 << 16, 960, 4, 0);
+    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 69, .b = 100, .v = 240 };
+    aud_item_set_param(&it, AUD_P_ATTACK, 1000);
+    aud_item_set_param(&it, AUD_P_DECAY, 1000);
+    aud_item_set_param(&it, AUD_P_SUSTAIN, 0);
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 0 });
+    aud_transport_run(H.e, true);
+    h_render_ms(3000);
+    const trace_ev_t *st = h_find(AUD_TRACE_START, 0, 69, 0), *end = h_find(AUD_TRACE_END, 0, 69, 0);
+    CHECK(st && end, "trace");
+    if (st && end) {
+        double ms = (double)(end->sample - st->sample) * 1000 / 32000;
+        CHECK(ms > 1990 && ms < 2020, "attack 1000 + decay 1000 lasted %.0f ms (a bar at 120 BPM is 2000)", ms);
+    }
+    int early = peak(0, 3200), mid = peak(14000, 18000);
+    CHECK(early < mid / 4 && mid > 1000, "no slow attack: %d at 100 ms, %d at 500 ms", early, mid);
+}

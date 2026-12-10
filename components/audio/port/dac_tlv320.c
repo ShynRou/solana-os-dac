@@ -24,6 +24,7 @@ static const char *TAG = "dac";
 static i2c_master_dev_handle_t s_dev;
 static uint8_t s_pr, s_ndac, s_mdac;
 static bool s_muted;                        // fade_out() done, fade_in() not yet
+static bool s_dirty;                        // a fade started and did not finish (an I2C error): the DAC's state is unknown
 
 typedef struct {
     uint32_t rate;
@@ -143,10 +144,15 @@ static esp_err_t fade_out(void)
 // instead of the 170 ms driver power-on.
 esp_err_t dac_mute(bool muted)
 {
-    if (!s_dev || !s_pr || muted == s_muted) {
+    if (!s_dev || !s_pr || (muted == s_muted && !s_dirty)) {
         return ESP_OK;
     }
-    return muted ? fade_out() : fade_in();
+    // A fade that failed half way leaves the volume at the floor or a driver muted with s_muted still saying
+    // the opposite: the unmute must then run in full (it writes every register it needs), not be skipped.
+    s_dirty = true;
+    esp_err_t e = muted ? fade_out() : fade_in();
+    s_dirty = e != ESP_OK;
+    return e;
 }
 
 bool dac_probe(void)

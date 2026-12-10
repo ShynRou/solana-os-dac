@@ -291,6 +291,11 @@ void aud_set_dither(aud_engine_t *e, bool on)
     e->dither = on;
 }
 
+void aud_set_pitch_comp(aud_engine_t *e, bool on)
+{
+    e->pitch_comp_off = !on;
+}
+
 uint32_t aud_idle_frames(const aud_engine_t *e)
 {
     return e->idle;

@@ -22,6 +22,7 @@ void h_init(uint32_t rate, int channels, size_t pool)
     H.pool = pool ? calloc(1, pool) : NULL;
     aud_init(H.e, H.cold, H.nodes, AUD_TL_NODES, H.pool, pool, rate, channels);
     aud_set_trace(H.e, trace_fn, NULL);
+    aud_set_pitch_comp(H.e, false);     // the older tests measure raw levels; h_pitch_comp(true) turns it on
     H.block = 256;
     h_clear();
 }
