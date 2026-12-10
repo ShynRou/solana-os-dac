@@ -37,6 +37,8 @@
 #define CONFIG_SOLANA_AUDIO_POOL_KB     1024
 #define CONFIG_SOLANA_AUDIO_RESERVE_KB  512
 #define CONFIG_SOLANA_AUDIO_SILENCE_S   10
+#define CONFIG_SOLANA_AUDIO_AUTOMUTE    1
+#define CONFIG_SOLANA_AUDIO_DMA_BLOCKS  6
 #define CONFIG_SOLANA_AUDIO_TASK_PRIO   6
 #endif
 
@@ -149,6 +151,13 @@ static void mixer_task(void *arg)
     uint32_t block_us = (uint32_t)((uint64_t)BLOCK * 1000000 / s_rate);
     uint32_t silence = (uint32_t)CONFIG_SOLANA_AUDIO_SILENCE_S * s_rate;
     uint32_t avg = 0;
+#if CONFIG_SOLANA_AUDIO_AUTOMUTE
+    // The DAC is muted once every block still in the DMA ring is silent (so no queued sound is cut off),
+    // and unmuted before the first non-silent block is written. The ring is full of silence then, so the
+    // unmute and its ramp finish before that block plays: no added latency.
+    uint32_t silent_blocks = 0;
+    bool dac_muted = false;
+#endif
     while (!atomic_load(&s_quit)) {
         if (atomic_load(&s_asleep)) {
             unsigned k = atomic_load(&s_kick);
@@ -158,6 +167,10 @@ static void mixer_task(void *arg)
             }
             audio_port_sleep(false);
             atomic_store(&s_asleep, false);
+#if CONFIG_SOLANA_AUDIO_AUTOMUTE
+            silent_blocks = 0;
+            dac_muted = false;                  // waking ends with the DAC unmuted
+#endif
         }
         unsigned k = atomic_load(&s_kick);
         aud_set_master(s_eng, atomic_load(&s_gain));
@@ -171,6 +184,27 @@ static void mixer_task(void *arg)
         if (pct > atomic_load(&s_cpu_peak)) {
             atomic_store(&s_cpu_peak, pct);
         }
+#if CONFIG_SOLANA_AUDIO_AUTOMUTE
+        bool silent = true;
+        for (int i = 0; i < BLOCK * s_chans; i++) {
+            if (s_buf[i]) {
+                silent = false;
+                break;
+            }
+        }
+        if (silent) {
+            if (++silent_blocks > CONFIG_SOLANA_AUDIO_DMA_BLOCKS + 1 && !dac_muted) {
+                audio_port_mute(true);
+                dac_muted = true;
+            }
+        } else {
+            silent_blocks = 0;
+            if (dac_muted) {
+                audio_port_mute(false);
+                dac_muted = false;
+            }
+        }
+#endif
         audio_port_write(s_buf, BLOCK, WRITE_TIMEOUT);
         if (aud_idle_frames(s_eng) >= silence && atomic_load(&s_kick) == k) {
             atomic_store(&s_asleep, true);

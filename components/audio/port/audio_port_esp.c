@@ -112,6 +112,13 @@ void audio_port_sleep(bool asleep)
     }
 }
 
+void audio_port_mute(bool muted)
+{
+    if (s_tx && s_enabled) {
+        dac_mute(muted);
+    }
+}
+
 uint32_t audio_port_underruns(void)
 {
     return atomic_load_explicit(&s_underruns, memory_order_relaxed);
