@@ -786,6 +786,38 @@ TEST(test_a21_update_before_start)
     CHECK(st.voices_active == 0 && st.tl_free == AUD_TL_NODES, "left %u voices, %u free", st.voices_active, st.tl_free);
 }
 
+TEST(test_update_ticks_count_from_from)
+{
+    // An update's item ticks count from `from`, not from 0: an app that passes absolute ticks (as the C header
+    // once said) loses the bar and leaves its items in the pool far ahead of the clock. Keep that visible.
+    h_init(32000, 2, 0);
+    aud_assign(H.e, 0, synth(AUD_WAVE_SINE, 5, 30));
+    int old[4] = { 60, 62, 64, 65 };
+    insert_bar(0, 3840 * 40, old, 4, 480);               // far ahead, so it stays queued
+    h_render(2048);
+    aud_stats_t st0, st1;
+    aud_stats(H.e, &st0);
+    aud_item_t it = { .tick = 960, .kind = AUD_IT_NOTE, .a = 72, .b = 100, .v = 480 };   // relative: the second beat
+    aud_edit_opts_t o = { .quant = 1 };                    // the next tick
+    for (int i = 0; i < 200; i++) {                        // an edit storm on the same range changes nothing in size
+        CHECK(aud_edit(H.e, AUD_ED_UPDATE, 0, 3840 * 40, 3840 * 41, &it, 1, &o) >= 0, "update %d refused", i);
+        h_render(256);
+    }
+    aud_stats(H.e, &st1);
+    CHECK(st1.tl_free == st0.tl_free + 3, "pool: %u free before, %u after 200 updates", st0.tl_free, st1.tl_free);
+    CHECK(st1.tl_rejected == 0, "%u rejected", st1.tl_rejected);
+    // an absolute tick lands `from` ticks later: that is the leak
+    aud_item_t abs_it = { .tick = 3840 * 40 + 960, .kind = AUD_IT_NOTE, .a = 72, .b = 100, .v = 480 };
+    aud_edit(H.e, AUD_ED_UPDATE, 0, 3840 * 40, 3840 * 41, &abs_it, 1, &o);
+    h_render(2048);
+    aud_stats(H.e, &st1);
+    CHECK(st1.tl_free == st0.tl_free + 3, "an absolute tick must leave its item queued: free %u (was %u)", st1.tl_free, st0.tl_free);
+    aud_edit(H.e, AUD_ED_DELETE, 0, 3840 * 41, 0x7FFFFFFF, NULL, 0, &o);   // what an adapter sweep removes
+    h_render(2048);
+    aud_stats(H.e, &st1);
+    CHECK(st1.tl_free == st0.tl_free + 4, "the stray item must be removable by a delete to the far end: free %u (was %u)", st1.tl_free, st0.tl_free);
+}
+
 TEST(test_a22_a23_ownership)
 {
     // A22: a note that began inside the updated range releases at the
@@ -1371,6 +1403,7 @@ int main(int argc, char **argv)
     RUN(test_a20_clock_no_drift);
     RUN(test_a5_click_track);
     RUN(test_a21_update_before_start);
+    RUN(test_update_ticks_count_from_from);
     RUN(test_a22_a23_ownership);
     RUN(test_a24_late_edit);
     RUN(test_a25_a26_stop);

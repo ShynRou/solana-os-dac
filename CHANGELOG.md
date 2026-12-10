@@ -8,6 +8,9 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **`audio_update` item ticks are documented as counting from `from`** (`sdk/c/include/badge.h`, `docs/C_API.md`): the header said
+  "absolute", but the engine (and the Lua `audio.update`) adds `from` to every item tick. An app that followed the header lost the
+  edited bar and left its items queued far ahead until the timeline pool filled. No engine change; a host test now pins the behaviour.
 - **Audio timeline node count follows one setting** (`components/audio/`): `core/aud.h` still defaulted to
   1024 nodes, so any build that did not get `CONFIG_SOLANA_AUDIO_TIMELINE_NODES` (an sdkconfig from before the
   option existed, the emulator) asked for 1024. The `aud.h` default is now 384, matching Kconfig, the audio
