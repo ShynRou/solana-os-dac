@@ -146,7 +146,7 @@ if ! checkmod "$tmp" "$(basename "$out")"; then
 fi
 mv "$tmp" "$out"
 
-# --- native code (checking only: the badge takes app.aot only from the store) --
+# --- native code (the badge takes app.aot from the store, or over USB signed by a developer key: tools/aot-sign.py) --
 if [ -n "$aot" ]; then
     set --
     while IFS= read -r a || [ -n "$a" ]; do

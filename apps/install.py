@@ -9,6 +9,11 @@ the bundled files and app.wasm, built with tools/cc/badge-cc; it runs interprete
 until the App Store installs its signed native code. The C toolchain (about 220 MB)
 is downloaded by tools/cc/fetch.sh the first time, unless you pass --no-fetch.
 Needs pyserial (`pip install pyserial`). Close the app on the badge first (`open home`).
+
+Native code (developer key, custom firmware): `--aot app.aot` also sends the native build, last.
+The badge takes it only if a developer key is set (`lua aotdev <hex>`) and the folder's app.json
+already carries the matching, signed code.aot (tools/aot-sign.py sign app.aot --key ... --manifest
+<folder>/app.json). Without the key or on a mismatch the app keeps running as app.wasm.
 """
 import argparse, base64, hashlib, json, os, subprocess, sys, tempfile, time
 
@@ -191,11 +196,23 @@ def recv_file(con, app_id, name, data, log=print):
         sent += n
 
 
+def check_aot(manifest, path):
+    """Refuses before sending when app.json doesn't name this app.aot (the badge would too)."""
+    code = (manifest.get("code") or {}).get("aot")
+    data = open(path, "rb").read()
+    if not code or not code.get("sig"):
+        sys.exit("install.py: app.json has no signed code.aot: run tools/aot-sign.py sign "
+                 f"{path} --key <key> --manifest <folder>/app.json")
+    if code.get("sha256") != hashlib.sha256(data).hexdigest() or code.get("size") != len(data):
+        sys.exit(f"install.py: {path} is not the file app.json's code.aot names: sign it again")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder")
     ap.add_argument("--port", default="/dev/ttyUSB0")
     ap.add_argument("--wasm", help="a C app's module (default: build it with badge-cc)")
+    ap.add_argument("--aot", help="a signed native build of the app (developer key; tools/aot-sign.py)")
     ap.add_argument("--run", action="store_true", help="lua run <id> afterwards")
     ap.add_argument("--no-fetch", action="store_true",
                     help="don't download the C toolchain (tools/cc/fetch.sh) if it is missing")
@@ -204,6 +221,9 @@ def main():
     manifest = json.load(open(os.path.join(folder, "app.json")))
     wasm = a.wasm or (build_wasm(folder, not a.no_fetch) if manifest.get("lang") == "c" else None)
     app_id, files = files_of(folder, wasm)
+    if a.aot:
+        files.append(("app.aot", a.aot))        # last: writing app.json or app.wasm drops the badge's app.aot
+        check_aot(manifest, a.aot)
     try:
         import serial
     except ImportError:
@@ -223,6 +243,13 @@ def main():
         con.check_lua_recv()
         for name, path in files:
             recv_file(con, app_id, name, open(path, "rb").read())
+        if a.aot:
+            con.buf = b""
+            con.command(f"lua aot {app_id}")
+            try:
+                print(con.wait_for(["runs:"], 5))   # the badge's verdict
+            except TimeoutError:
+                pass
         if a.run:
             con.command(f"lua run {app_id}")
     except (InstallError, TimeoutError) as e:

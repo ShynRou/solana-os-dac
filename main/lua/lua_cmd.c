@@ -4,7 +4,7 @@
 //   lua list | run <id> | rm <id> [file] | mem | sums <id> | install <id>
 //   lua put <id> <file> begin|<base64>|end
 //   lua recv <id> <file> <bytes> <sha256>
-//   lua aot <id> | aotkey
+//   lua aot <id> | aotkey | aotdev [<hex>|clear]
 //
 // aotkey is one word: "aot key" would be "aot <id>" for an app whose id is
 // "key" (ids are 3 to 24 characters of a-z, 0-9 and -).
@@ -13,9 +13,12 @@
 // or a bundled path (docs/LUA_API.md "Console"). Writing or removing any of
 // them deletes the store's compiled code (code.bin) and a C app's native
 // code (app.aot), which would no longer match: the app then runs from its
-// source or its app.wasm. Nothing here can write code.bin or app.aot (native
-// code comes only from the store installer, checked against the store's
-// SHA-256). put copies a file a line at a time: begin starts it, each
+// source or its app.wasm. Nothing here can write code.bin. app.aot (native
+// code) comes from the store installer, or over `recv` only while a developer
+// key is set (`lua aotdev`, lua_aot.h) and only when app.json already names
+// this exact file (target, SHA-256, size) with a signature that verifies: so
+// send app.json and app.wasm first, app.aot last (writing either of them drops
+// app.aot). put copies a file a line at a time: begin starts it, each
 // base64 line appends to it, end checks it and moves it into place. recv
 // takes a whole file in one stream after its line, a block at a time when
 // the badge asks for it, so the card is never written while the UART
@@ -128,6 +131,16 @@ static int cmd_rm(const char *id, const char *file)
     if (why) {
         printf("can't remove %s: %s\n", id, why);
         return 1;
+    }
+    if (file && !strcmp(file, "app.aot")) {
+        // Back to app.wasm (rollback of a console-installed native build).
+        lua_pkg_rel(rel, sizeof(rel), id, file);
+        if (!remove_file(id, rel)) {
+            printf("can't remove %s/%s\n", id, file);
+            return 1;
+        }
+        printf("removed %s/%s\n", id, file);
+        return 0;
     }
     if (file) {
         if (!lua_pkg_file_rel(rel, sizeof(rel), id, file, NULL) || !remove_file(id, rel)) {
@@ -360,13 +373,43 @@ static bool owner_file_rel(char *rel, size_t n, const char *id, const char *file
     return true;
 }
 
+// app.aot over the console: only with a developer key set, and only the file
+// app.json already names (this build's target, size and SHA-256) with a
+// signature that verifies under the store's key or the developer's.
+static const char *aot_recv_check(const char *id, long bytes, const uint8_t want[32])
+{
+    uint8_t key[32];
+    if (!lw_aot_dev_key(key)) {
+        return "no developer key: set one with `lua aotdev <hex>` first";
+    }
+    lua_pkg_t *pkg = malloc(sizeof(*pkg));  // the console's stack is small
+    const char *why = NULL;
+    if (!pkg || !lua_pkg_load(id, pkg)) {
+        why = pkg ? "no such app installed (send app.json and app.wasm first)" : "not enough memory";
+    } else if (pkg->lang != LUA_PKG_LANG_C) {
+        why = "not a C app";
+    } else if (!pkg->aot) {
+        why = "app.json names no signed app.aot for this build (tools/aot-sign.py)";
+    } else if (bytes != pkg->aot_size || memcmp(want, pkg->aot_sha, 32)) {
+        why = "app.aot isn't the file app.json names";
+    } else if (lw_aot_sig_any(pkg->aot_sha, pkg->aot_sig) == LW_AOT_SIGNER_NONE) {
+        why = "the signature in app.json verifies under neither key";
+    }
+    free(pkg);
+    return why;
+}
+
 static const char *receive(const char *id, const char *file, long bytes, const uint8_t want[32])
 {
     char rel[128], path[160], part[176];
     size_t max;
     bool owner = owner_file_rel(rel, sizeof(rel), id, file);
+    bool aot = !strcmp(file, "app.aot");
     if (owner) {
         max = OWNER_FILE_MAX;
+    } else if (aot) {
+        lua_pkg_rel(rel, sizeof(rel), id, file);
+        max = LUA_XIP_MAX;
     } else {
         lua_pkg_file_rel(rel, sizeof(rel), id, file, &max);
     }
@@ -375,6 +418,9 @@ static const char *receive(const char *id, const char *file, long bytes, const u
     }
     const char *why = refusal(id);
     if (why) {
+        return why;
+    }
+    if (aot && (why = aot_recv_check(id, bytes, want))) {
         return why;
     }
     if (console_stream_read(part, 0, 0) < 0) {
@@ -434,6 +480,11 @@ static const char *receive(const char *id, const char *file, long bytes, const u
     if (!why && owner) {
         unlink(path);
         why = rename(part, path) == 0 ? NULL : "can't write it to the card";
+    } else if (!why && aot) {
+        // Already the signed bytes (the SHA-256 above is the manifest's, which
+        // aot_recv_check verified a signature for). Launch checks both again.
+        unlink(path);
+        why = rename(part, path) == 0 ? NULL : "can't write it to the card";
     } else if (!why) {
         why = finish_file(id, file, part, path);
     }
@@ -449,9 +500,10 @@ static int cmd_recv(const char *id, const char *file, const char *bytes, const c
     uint8_t want[32];
     char *end;
     long n = strtol(bytes, &end, 10);
-    if ((!lua_pkg_file_rel(rel, sizeof(rel), id, file, NULL) && !owner_file_rel(rel, sizeof(rel), id, file)) ||
+    if ((strcmp(file, "app.aot") && !lua_pkg_file_rel(rel, sizeof(rel), id, file, NULL) &&
+         !owner_file_rel(rel, sizeof(rel), id, file)) || !lua_pkg_valid_id(id) ||
         end == bytes || *end || n < 0 || !parse_sha(sha, want)) {
-        printf("usage: lua recv <id> <main.lua|app.json|app.wasm|bundled path|files/<name>> <bytes> <sha256>\n");
+        printf("usage: lua recv <id> <main.lua|app.json|app.wasm|app.aot (developer key)|bundled path|files/<name>> <bytes> <sha256>\n");
         return 1;
     }
     const char *why = receive(id, file, n, want);
@@ -608,6 +660,31 @@ static int cmd_aot_key(void)
     return 0;
 }
 
+// `lua aotdev [<hex>|clear]`: the developer key (lua_aot.h). Console access
+// is the trust boundary, as for `lua recv`.
+static int cmd_aot_dev(const char *arg)
+{
+    uint8_t key[32];
+    char hex[65];
+    if (arg && !strcmp(arg, "clear")) {
+        printf(lw_aot_dev_key_clear() ? "aotdev: cleared\n" : "aotdev: can't clear it\n");
+        return 0;
+    }
+    if (arg) {
+        if (!lw_aot_dev_key_save(arg)) {
+            printf("aotdev: expected 64 hex digits (tools/aot-sign.py keygen prints them)\n");
+            return 1;
+        }
+    }
+    if (lw_aot_dev_key(key)) {
+        lua_pkg_hex(hex, key, 32);
+        printf("aotdev: %s\n", hex);
+    } else {
+        printf("aotdev: no developer key set\n");
+    }
+    return 0;
+}
+
 static int cmd_aot(const char *id)
 {
     char rel[64], path[160], hex[65];
@@ -664,10 +741,18 @@ static int cmd_aot(const char *id)
         }
         printf(" (after a launch without a key that verified)\n");
     }
+    uint8_t dev[32];
+    bool has_dev = lw_aot_dev_key(dev);
+    if (has_dev) {
+        lua_pkg_hex(hex, dev, 4);
+        printf("  developer key:       set, %s... (lua aotdev clear removes it)\n", hex);
+    }
+    int signer = pkg->aot ? lw_aot_sig_any(pkg->aot_sha, pkg->aot_sig) : LW_AOT_SIGNER_NONE;
     const char *verdict = !aot ? "none" : !ours ? "not checked (another target)"
                           : !pkg->aot ? (cJSON_IsString(sig) ? "unreadable in app.json" : "none in app.json")
-                          : !has_key ? "not checked (no key)"
-                          : lw_aot_sig_ok(key, pkg->aot_sha, pkg->aot_sig) ? "verifies" : "doesn't verify";
+                          : !has_key && !has_dev ? "not checked (no key)"
+                          : signer == LW_AOT_SIGNER_STORE ? "verifies (the store's key)"
+                          : signer == LW_AOT_SIGNER_DEV ? "verifies (the developer key)" : "doesn't verify";
     printf("  signature:           %s\n", verdict);
     cJSON_Delete(m);
     // The file itself: at launch its bytes are hashed again through the slot
@@ -734,17 +819,19 @@ static int cmd_lua(int argc, char **argv)
         return cmd_install(argv[2]);
     } else if (!strcmp(sub, "aotkey") && argc == 2) {
         return cmd_aot_key();
+    } else if (!strcmp(sub, "aotdev") && argc <= 3) {
+        return cmd_aot_dev(argc == 3 ? argv[2] : NULL);
     } else if (!strcmp(sub, "aot") && argc == 3) {
         return cmd_aot(argv[2]);
     }
     printf("usage: lua [list|run <id>|rm <id> [file]|mem|sums <id>|install <id>|put <id> <file> begin|<base64>|end"
-           "|recv <id> <file> <bytes> <sha256>|aot <id>|aotkey]\n");
+           "|recv <id> <file> <bytes> <sha256>|aot <id>|aotkey|aotdev [<hex>|clear]]\n");
     return 1;
 }
 
 void lh_cmd_register(void)
 {
-    os_cmd_register("lua", "lua [list|run|rm <id> [file]|mem|sums|install <id>|put <id> <file> ...|recv <id> <file> <bytes> <sha256>|aot <id>|aotkey]",
+    os_cmd_register("lua", "lua [list|run|rm <id> [file]|mem|sums|install <id>|put <id> <file> ...|recv <id> <file> <bytes> <sha256>|aot <id>|aotkey|aotdev [<hex>|clear]]",
                     cmd_lua);
     os_cmd_register("audio", "audio [stats|tone on|off|volume 0..10|mute on|off] - the audio module", lh_audio_cmd);
 }

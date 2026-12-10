@@ -19,6 +19,10 @@
 
 #define NVS_NS      "cloud"         // the server identity's namespace (os_cloud.c drops it with the server)
 #define NVS_KEY     "aotkey"
+// The developer key (lua_aot.h "Developer key"): its own namespace, so that
+// changing the server identity (which drops "cloud") leaves it alone.
+#define DEV_NS      "aotdev"
+#define DEV_KEY     "key"
 
 static const char s_no_key[] = "the store's key isn't on this badge yet";
 static const char s_bad_sig[] = "the store's signature doesn't verify";
@@ -94,6 +98,57 @@ bool lw_aot_sig_ok(const uint8_t key[32], const uint8_t sha[32], const uint8_t s
     return n > 0 && (size_t)n < sizeof(msg) && ed25519_verify(key, (const uint8_t *)msg, (size_t)n, sig);
 }
 
+bool lw_aot_dev_key(uint8_t key[32])
+{
+    char hex[65] = "";
+    size_t len = sizeof(hex);
+    nvs_handle_t h;
+    if (nvs_open(DEV_NS, NVS_READONLY, &h) != ESP_OK) {
+        return false;
+    }
+    bool ok = nvs_get_str(h, DEV_KEY, hex, &len) == ESP_OK && lua_pkg_unhex(hex, key);
+    nvs_close(h);
+    return ok;
+}
+
+bool lw_aot_dev_key_save(const char *hex)
+{
+    uint8_t key[32];
+    nvs_handle_t h;
+    if (!hex || !lua_pkg_unhex(hex, key) || nvs_open(DEV_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    char lower[65];
+    lua_pkg_hex(lower, key, 32);
+    bool ok = nvs_set_str(h, DEV_KEY, lower) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+bool lw_aot_dev_key_clear(void)
+{
+    nvs_handle_t h;
+    if (nvs_open(DEV_NS, NVS_READWRITE, &h) != ESP_OK) {
+        return false;
+    }
+    esp_err_t e = nvs_erase_key(h, DEV_KEY);
+    bool ok = (e == ESP_OK || e == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+int lw_aot_sig_any(const uint8_t sha[32], const uint8_t sig[64])
+{
+    uint8_t key[32];
+    if (lw_aot_key(key) && lw_aot_sig_ok(key, sha, sig)) {
+        return LW_AOT_SIGNER_STORE;
+    }
+    if (lw_aot_dev_key(key) && lw_aot_sig_ok(key, sha, sig)) {
+        return LW_AOT_SIGNER_DEV;
+    }
+    return LW_AOT_SIGNER_NONE;
+}
+
 const char *lw_aot_refusal(const lua_pkg_t *pkg, char *path, size_t n, long *size, uint32_t *sig_us)
 {
     char rel[64];
@@ -115,11 +170,11 @@ const char *lw_aot_refusal(const lua_pkg_t *pkg, char *path, size_t n, long *siz
     if (*size > LUA_XIP_MAX) {
         return "app.aot doesn't fit a flash slot";
     }
-    if (!lw_aot_key(key)) {
+    if (!lw_aot_key(key) && !lw_aot_dev_key(key)) {
         return s_no_key;
     }
     int64_t t = esp_timer_get_time();
-    bool ok = lw_aot_sig_ok(key, pkg->aot_sha, pkg->aot_sig);
+    bool ok = lw_aot_sig_any(pkg->aot_sha, pkg->aot_sig) != LW_AOT_SIGNER_NONE;
     if (sig_us) {
         *sig_us = (uint32_t)(esp_timer_get_time() - t);
     }
