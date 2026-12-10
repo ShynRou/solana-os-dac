@@ -8,6 +8,9 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio: a timeline note's own `attack` is applied** (`aud_voice.c`): the voice's attack ramp was timed when it started, with the patch's attack, before the item's
+  parameters were set on it, so a note with `attack = 1000, decay = 1000, sustain = 0` played a 1 ms attack and a 1 s decay (half the bar it
+  should span, as microstep's maximum attack/decay setting sounded). The ramp is re-timed when the attack parameter arrives on a voice that has not rendered yet.
 - **Audio: crackle after a pause fixed (strongest hypothesis, not tested on a badge)** (`components/audio`): the DAC auto-mute treated a block as silent
   only if every sample was exactly 0, so the stray +-1 LSB samples of a decaying tail restarted the count and cycled the DAC's mute and unmute
   (driver and DAC register writes, a ramp, a 15 ms stall of the mixer) over and over: pops and crackle. Silence is now a block peak of at most

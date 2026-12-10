@@ -192,6 +192,11 @@ void aud_voice_param(aud_engine_t *e, aud_voice_t *v, int p, int32_t value)
     cancel_ramp(e, v, p);
     v->note_abs[p] = aud_param_clamp(p, value);
     v->note_set |= 1u << p;
+    if (p == AUD_P_ATTACK && v->env == ENV_ATTACK && v->age == 0 && !v->pend) {
+        // A note's own attack arrives just after the voice started (the item's parameters are set on the
+        // voice it got): the ramp was timed with the patch's attack, so re-time it before the first block.
+        v->rate = env_rate(e, aud_eff(e, v, AUD_P_ATTACK), AUD_MIN_ATTACK_MS);
+    }
 }
 
 void aud_voice_ramp(aud_engine_t *e, aud_voice_t *v, int p, int32_t value, uint32_t ms)

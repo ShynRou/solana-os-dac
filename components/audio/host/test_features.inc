@@ -1037,3 +1037,31 @@ TEST(test_automute_i2c_errors)
     aud_automute_block(&m, 9000, fake_mute);
     CHECK(!m.muted && s_mute_calls == 2, "unmute retry: %d", s_mute_calls);
 }
+
+TEST(test_item_attack_is_applied)
+{
+    // A timeline note's own attack (microstep sends attack = decay = 1000 ms, sustain 0) must ramp the note in
+    // over that time: it used to be timed with the patch's attack, so the note was a 1 ms attack and a 1 s
+    // decay: half of the bar it should span.
+    h_init(32000, 1, 0);
+    aud_patch_t p = base_patch(AUD_WAVE_SINE);
+    p.p[AUD_P_ATTACK] = 0;
+    p.p[AUD_P_RELEASE] = 0;
+    aud_assign(H.e, 0, new_patch(&p));
+    aud_transport(H.e, 120 << 16, 960, 4, 0);
+    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 69, .b = 100, .v = 240 };
+    aud_item_set_param(&it, AUD_P_ATTACK, 1000);
+    aud_item_set_param(&it, AUD_P_DECAY, 1000);
+    aud_item_set_param(&it, AUD_P_SUSTAIN, 0);
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 0 });
+    aud_transport_run(H.e, true);
+    h_render_ms(3000);
+    const trace_ev_t *st = h_find(AUD_TRACE_START, 0, 69, 0), *end = h_find(AUD_TRACE_END, 0, 69, 0);
+    CHECK(st && end, "trace");
+    if (st && end) {
+        double ms = (double)(end->sample - st->sample) * 1000 / 32000;
+        CHECK(ms > 1990 && ms < 2020, "attack 1000 + decay 1000 lasted %.0f ms (a bar at 120 BPM is 2000)", ms);
+    }
+    int early = peak(0, 3200), mid = peak(14000, 18000);
+    CHECK(early < mid / 4 && mid > 1000, "no slow attack: %d at 100 ms, %d at 500 ms", early, mid);
+}

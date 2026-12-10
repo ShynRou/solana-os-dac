@@ -1439,6 +1439,7 @@ int main(int argc, char **argv)
     RUN(test_bass_harmonics);
     RUN(test_automute_policy);
     RUN(test_automute_i2c_errors);
+    RUN(test_item_attack_is_applied);
     golden(update);
     cpu_figure();
     h_free();
