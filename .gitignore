@@ -6,3 +6,4 @@ shots/
 .DS_Store
 tools/cc/.toolchain/
 __pycache__/
+*.key
