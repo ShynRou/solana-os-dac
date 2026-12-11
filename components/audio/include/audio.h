@@ -61,7 +61,8 @@ typedef struct {
     int filter_mode;            // with filter: AUD_FILTER_LP (the default, 0 also) or AUD_FILTER_TILT
     float cutoff, res, fenv, key_track;      // 0..1 (fenv -1..1)
     float tilt;                 // tilt filter -1 low-pass .. 0 bypass .. 1 high-pass
-    float fm_ratio, fm_depth;   // FM modulator: 1.05..10 times the note, 0..1 (0: off)
+    float fm_ratio, fm_depth;   // FM modulator: 1.05..10 times the note (default 1.05), 0..1 (0: off)
+    int fm_mode;                // AUD_FM_FREE (0) or AUD_FM_HARMONY: fm_ratio snaps to a harmonic interval
     float lfo_phase;            // degrees at note start
     int bits;                   // bit crusher 4, 8, 12 or 16 (0 and 16: off)
     int echo;                   // echo delay in ticks (timeline notes), 0 off

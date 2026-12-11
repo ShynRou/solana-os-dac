@@ -1419,6 +1419,8 @@ int main(int argc, char **argv)
     RUN(test_voice_mono_legato);
     RUN(test_ranges_and_items);
     RUN(test_fm);
+    RUN(test_pwm_all_waves);
+    RUN(test_fm_harmony);
     RUN(test_tilt_filter);
     RUN(test_fast_lfo);
     RUN(test_lfo_phase);

@@ -181,6 +181,7 @@ typedef struct {
     int32_t chan_rel[AUD_P_COUNT];  // CC offsets (offset params) or Q16 multipliers (times, rate)
     uint8_t wave_override;  // NRPN 0 (0xFF none)
     uint8_t noise_override; // NRPN 10 (0xFF none)
+    uint8_t fm_mode_override;   // NRPN 19 (0xFF none)
     uint8_t filter_override, loop_override;  // NRPN 7, 8 (0xFF none)
     uint8_t lfo_targets_override;            // NRPN 5 (0xFF none)
     int32_t key_track_override;              // NRPN 3 (-1 none)

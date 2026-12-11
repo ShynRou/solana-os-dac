@@ -41,7 +41,7 @@ void aud_chan_reset(aud_engine_t *e, int ch, bool all)
         c->chan_rel[p] = aud_param_mult_kind(p) ? AUD_ONE : 0;
     }
     c->wave_override = c->filter_override = c->loop_override = c->lfo_targets_override = 0xFF;
-    c->noise_override = 0xFF;
+    c->noise_override = c->fm_mode_override = 0xFF;
     c->key_track_override = -1;
     c->sample_fine = 0;
     if (all) {
@@ -110,6 +110,7 @@ static void data_entry(aud_engine_t *e, int ch)
     case 14: set_abs(c, AUD_P_LFO_PHASE, aud_clampi(v14, 0, 360) * AUD_ONE); break;           // degrees
     case 15: set_abs(c, AUD_P_BITS, v14); break;
     case 16: set_abs(c, AUD_P_ECHO, v14); break;                                              // ticks
+    case 19: c->fm_mode_override = (uint8_t)aud_clampi(v14, 0, AUD_FM_MODE_COUNT - 1); break;   // 0 free, 1 harmony
     case 18: set_abs(c, AUD_P_BALANCE, aud_clampi(v14 - 8192, -8, 8)); break;   // 8192 + steps
     case 17: set_abs(c, AUD_P_VIB_RATE, aud_clampi(v14, 1, 5000) * AUD_ONE / 10); break;      // 1/10 Hz, up to 500 Hz
     }

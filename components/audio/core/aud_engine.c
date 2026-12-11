@@ -1,6 +1,7 @@
 // Engine: memory, parameters, the producer's calls, the render loop and the
 // master stage. See aud.h for the threading rules.
 
+#include <stdlib.h>
 #include <string.h>
 #include "aud_int.h"
 #include "aud_tables.h"
@@ -34,7 +35,7 @@ static const param_def_t s_params[AUD_P_COUNT] = {
     [AUD_P_DETUNE] = {"detune", 0, Q(-100), Q(100), 0, 0},
     [AUD_P_FENV] = {"filter_env", 0, Q(-1), Q(1), 0, 0},
     [AUD_P_PORTA] = {"portamento", 0, 0, 10000, 0, 1},
-    [AUD_P_FM_RATIO] = {"fm_ratio", Q(2), Q(1.05), Q(10), 0, 0},
+    [AUD_P_FM_RATIO] = {"fm_ratio", Q(1.05), Q(1.05), Q(10), 0, 0},
     [AUD_P_FM_DEPTH] = {"fm_depth", 0, 0, Q(1), 0, 0},
     [AUD_P_TILT] = {"tilt", 0, Q(-1), Q(1), 0, 0},
     [AUD_P_LFO_PHASE] = {"lfo_phase", 0, 0, Q(360), 0, 0},
@@ -125,6 +126,38 @@ int32_t aud_param_from_q16(int p, int32_t q16)
 int32_t aud_param_mult_kind(int p)
 {
     return p >= 0 && p < AUD_P_COUNT && s_params[p].mult;
+}
+
+// Harmonic ratios of the Harmony FM mode, Q16 (just intonation, then whole multiples).
+static const uint32_t s_harmony[AUD_HARMONY_STEPS] = {
+    69905, 73728, 78643, 81920, 87381, 98304, 104858, 109227, 116508, 122880, 131072, 163840, 196608, 262144, 327680, 393216,
+};
+
+int32_t aud_harmony_ratio(int step)
+{
+    return (int32_t)s_harmony[aud_clampi(step, 0, AUD_HARMONY_STEPS - 1)];
+}
+
+int32_t aud_fm_free_ratio(int step)
+{
+    int32_t lo = Q(1.05), hi = Q(2);
+    return lo + (int32_t)(((int64_t)(hi - lo) * aud_clampi(step, 0, AUD_FM_FREE_STEPS - 1) + (AUD_FM_FREE_STEPS - 1) / 2) / (AUD_FM_FREE_STEPS - 1));
+}
+
+static int32_t snap_harmony(int32_t r)
+{
+    int best = 0;
+    for (int i = 1; i < AUD_HARMONY_STEPS; i++) {
+        if (abs(r - (int32_t)s_harmony[i]) < abs(r - (int32_t)s_harmony[best])) {
+            best = i;
+        }
+    }
+    return (int32_t)s_harmony[best];
+}
+
+int32_t aud_fm_snap(int mode, int32_t ratio)
+{
+    return mode == AUD_FM_HARMONY ? snap_harmony(ratio) : ratio;
 }
 
 void aud_patch_default(aud_patch_t *p)
@@ -428,7 +461,7 @@ static void patch_sanitize(aud_patch_t *p)
     p->voices = (uint8_t)aud_clampi(p->voices, 0, AUD_VOICES);
     p->legato = p->legato ? 1 : 0;
     p->reserve = (uint8_t)aud_clampi(p->reserve, 0, AUD_VOICES);
-    p->reserved = 0;
+    p->fm_mode = p->fm_mode >= AUD_FM_MODE_COUNT ? AUD_FM_FREE : p->fm_mode;
     for (int i = 0; i < AUD_P_COUNT; i++) {
         p->p[i] = aud_param_clamp(i, p->p[i]);
     }

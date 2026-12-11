@@ -1426,8 +1426,9 @@ typedef struct {
 
 // Two-operator FM: a sine at ratio * the note's frequency modulates the voice's wave.
 typedef struct {
-    float ratio; // 1.05..10
-    float depth; // 0..1 (0: off)
+    float ratio;      // 1.05..10 (0: the default, 1.05)
+    float depth;      // 0..1 (0: off)
+    const char *mode; // "free" (default) or "harmony": ratio snaps to a harmonic interval
 } audio_fm;
 
 // What a zero field, or a NULL pointer, leaves at the engine's default.
@@ -1595,6 +1596,9 @@ static inline void badge__push_audio_synth(const audio_synth_opts *o)
         sos_new_table();
         badge_set_num("ratio", o->fm->ratio);
         badge_set_num("depth", o->fm->depth);
+        if (o->fm->mode) {
+            badge_set_str("mode", o->fm->mode);
+        }
         badge__set("fm");
     }
     badge__setn("volume", o->volume);

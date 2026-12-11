@@ -315,6 +315,9 @@ static bool voice_begin(aud_engine_t *e, aud_voice_t *v)
     if (c->filter_override != 0xFF) {
         v->patch.filter = c->filter_override;
     }
+    if (c->fm_mode_override != 0xFF) {
+        v->patch.fm_mode = c->fm_mode_override;
+    }
     if (c->lfo_targets_override != 0xFF) {
         v->patch.lfo_targets = c->lfo_targets_override;
     }
@@ -692,24 +695,56 @@ static void noise(aud_voice_t *v, int16_t *t, int n, uint32_t step)
     v->noise_ph = np;
 }
 
-static inline int16_t w_sine(uint32_t ph, uint32_t pw)
+// Pulse width on every wave but noise. The square's duty is the threshold itself; for sine, saw and
+// triangle the phase is warped so the first `pw` of the cycle plays the wave's first half and the rest
+// its second half (the Casio CZ "phase distortion" trick): pw 0.5 is the plain wave, away from it the
+// wave leans to one side, as a pulse does. pm.pw is the threshold (32-bit phase); k1 and k2 are the two
+// slopes, 0.5 / pw and 0.5 / (1 - pw) in Q16. pm.flat (pw 0.5) skips the warp, so the default is unchanged.
+typedef struct {
+    uint32_t pw, k1, k2;
+    bool flat;
+} pwm_t;
+
+static void pwm_init(pwm_t *pm, uint32_t pw)
 {
-    return (int16_t)sine_at(ph);
+    pm->pw = pw;
+    pm->flat = pw == 0x80000000u;
+    pm->k1 = pm->k2 = 0;
+    if (!pm->flat && pw > 0) {
+        pm->k1 = (uint32_t)((1ull << 47) / pw);
+        pm->k2 = (uint32_t)((1ull << 47) / (0x100000000ull - pw));
+    }
 }
 
-static inline int16_t w_pulse(uint32_t ph, uint32_t pw)
+static inline uint32_t pwm_warp(uint32_t ph, const pwm_t *pm)
 {
-    return ph < pw ? 32767 : -32767;
+    if (pm->flat) {
+        return ph;
+    }
+    if (ph < pm->pw) {
+        return (uint32_t)(((uint64_t)ph * pm->k1) >> 16);
+    }
+    return 0x80000000u + (uint32_t)(((uint64_t)(ph - pm->pw) * pm->k2) >> 16);
 }
 
-static inline int16_t w_saw(uint32_t ph, uint32_t pw)
+static inline int16_t w_sine(uint32_t ph, const pwm_t *pm)
 {
-    return (int16_t)(ph >> 16);
+    return (int16_t)sine_at(pwm_warp(ph, pm));
 }
 
-static inline int16_t w_tri(uint32_t ph, uint32_t pw)
+static inline int16_t w_pulse(uint32_t ph, const pwm_t *pm)
 {
-    int32_t u = (int32_t)(ph >> 16);
+    return ph < pm->pw ? 32767 : -32767;
+}
+
+static inline int16_t w_saw(uint32_t ph, const pwm_t *pm)
+{
+    return (int16_t)(pwm_warp(ph, pm) >> 16);
+}
+
+static inline int16_t w_tri(uint32_t ph, const pwm_t *pm)
+{
+    int32_t u = (int32_t)(pwm_warp(ph, pm) >> 16);
     return (int16_t)(u < 32768 ? 2 * u - 32768 : 98303 - 2 * u);
 }
 
@@ -731,19 +766,19 @@ static inline uint32_t mod_step(uint32_t inc, uint32_t ratio)
         for (int i = 0; i < n; i++) {                                                   \
             uint32_t inc = sa ? sa[i] : step;                                           \
             uint32_t dev = (uint32_t)((int64_t)sine_at(mp) * fmd) << 1;                 \
-            t[i] = W(ph + dev, pw);                                                     \
+            t[i] = W(ph + dev, &pm);                                                     \
             ph += inc;                                                                  \
             mp += mod_step(inc, fmr);                                                   \
         }                                                                               \
         v->fm_phase = mp;                                                               \
     } else if (sa) {                                                                    \
         for (int i = 0; i < n; i++) {                                                   \
-            t[i] = W(ph, pw);                                                           \
+            t[i] = W(ph, &pm);                                                           \
             ph += sa[i];                                                                \
         }                                                                               \
     } else {                                                                            \
         for (int i = 0; i < n; i++, ph += step) {                                       \
-            t[i] = W(ph, pw);                                                           \
+            t[i] = W(ph, &pm);                                                           \
         }                                                                               \
     }
 
@@ -751,6 +786,8 @@ static void osc(aud_voice_t *v, int16_t *t, int n, uint32_t step, uint32_t pw, c
                 uint32_t fmd, uint32_t fmr)
 {
     uint32_t ph = v->phase;
+    pwm_t pm;
+    pwm_init(&pm, pw);
     switch (v->wave) {
     case AUD_WAVE_SINE: OSC_LOOPS(w_sine) break;
     case AUD_WAVE_PULSE: OSC_LOOPS(w_pulse) break;
@@ -1025,7 +1062,7 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
             uint32_t fmd = 0, fmr = AUD_ONE;
             if (v->wave != AUD_WAVE_NOISE) {
                 fmd = (uint32_t)aud_eff(e, v, AUD_P_FM_DEPTH);
-                fmr = (uint32_t)aud_eff(e, v, AUD_P_FM_RATIO);
+                fmr = (uint32_t)aud_fm_snap(v->patch.fm_mode, aud_eff(e, v, AUD_P_FM_RATIO));
             }
             v->fm_dev = fmd;
             v->fm_ratio = fmr;

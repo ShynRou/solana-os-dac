@@ -1195,14 +1195,26 @@ without clicks.
 **Waveform, FM, tilt filter, LFO, bit crusher.**
 
 - `wave = "square"` is a pulse at width 0.5. `pw` (the `pulse_width` parameter)
-  runs 0.05 to 0.95 and is ignored, without an error, on every other wave.
+  runs 0.05 to 0.95 and works on every wave but noise: on the pulse it is the duty cycle,
+  on sine, saw and triangle it warps the phase (the first `pw` of the cycle plays the
+  wave's first half, the rest its second half), so 0.5 is the plain wave and away from it
+  the wave leans to one side with the same pitch. Noise ignores it without an error
+  (kept free for another effect later).
 - **FM**: a two-operator phase modulator. A sine at `fm_ratio` (1.05 to 10) times
   the note's frequency modulates the phase of the voice's wave (any of sine,
   pulse, saw, triangle); `fm_depth` 0 to 1 is how far (at 1 the phase swings
   by a full cycle either way). `fm_depth = 0` skips the modulator altogether.
   The ratio need not be a whole number: the modulator keeps its own phase.
-  Noise and samples ignore it. `fm = {ratio =, depth =}` in `audio.synth`; NRPN 11
-  (ratio in 1/100) and 12 (depth %).
+  Noise and samples ignore it. `fm = {ratio =, depth =, mode =}` in `audio.synth`; NRPN 11
+  (ratio in 1/100) and 12 (depth %). The defaults are the lowest values: `ratio` 1.05 and
+  `depth` 0 (off). A UI that wants a 16-step frequency control resolves the ratio from 1.05 to
+  2 (`audio_fm_free_ratio(0..15)` in the C engine: 1.05, 1.113 ... 2.0).
+- **Harmony** (`fm = {mode = "harmony"}`, NRPN 19 = 1; `"free"` / 0 is the default): the same
+  modulator, but `ratio` snaps to the nearest of 16 harmonic intervals, so the modulator
+  always sits on a musical relation to the note: 16/15, 9/8, 6/5, 5/4, 4/3, 3/2, 8/5, 5/3,
+  16/9, 15/8, 2, 5/2, 3, 4, 5, 6 (step 0 is the closest harmonic; `audio_harmony_ratio(0..15)`
+  in the C engine returns them). Depth is as in free mode, and 0 (the default) is off. Pass
+  the exact ratio from the table (or any value, which snaps to the nearest).
 - **Tilt filter**: `filter = {mode = "tilt", cutoff = 0.5}` turns the
   state-variable filter into one control: `tilt` -1 is the low-pass, 0 is
   bypass (the dry signal itself, the filter does not run), +1 the high-pass,
@@ -1248,7 +1260,7 @@ note) is ignored and counted in `stats().stale`. Controllers: 1 modulation
 sustain, 65 portamento, 66 sostenuto, 67 soft, 68 legato, 70 sample layer, 71
 resonance, 72 release, 73 attack, 74 cutoff, 75 decay, 76 vibrato rate, 77
 vibrato depth, 78 vibrato delay, 92 tremolo, 94 detune, 120 all sound off, 121
-reset, 123 all notes off. NRPN (MSB 1), LSB: 0 wave, 1 pulse width %, 2 filter
+reset, 123 all notes off. NRPN (MSB 1), LSB: 19 FM mode (0 free, 1 harmony), 0 wave, 1 pulse width %, 2 filter
 envelope %, 3 key tracking %, 4 vibrato rate (1/100 Hz), 5 LFO targets, 6
 sustain %, 7 filter on, 8 sample loop on, 9 sample fine tune (8192 + cents),
 10 noise (0 white, 1 pink, 2 brown, 3 metallic, 4 digital), 11 FM ratio (1/100),
