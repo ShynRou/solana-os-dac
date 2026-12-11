@@ -65,6 +65,7 @@ typedef struct {
     float lfo_phase;            // degrees at note start
     int bits;                   // bit crusher 4, 8, 12 or 16 (0 and 16: off)
     int echo;                   // echo delay in ticks (timeline notes), 0 off
+    int balance;                // attack/decay balance -8..8 (0: as set); attack + decay keeps its total
     int reserve;                // voices other channels may not steal from this channel
     float lfo_rate;             // Hz 0.1..500
     float vibrato;              // semitones
@@ -132,6 +133,7 @@ int audio_mpe(int first, int last);                         // first > last: off
 int32_t audio_param_value(int param, float value);          // API units -> engine units
 
 int audio_volume(float v);                                  // the app's volume 0..1
+int audio_damping(float level);                             // output low-pass 0..1 (0 off), the app's; reset when it ends
 
 // Songs
 int audio_song_load(const uint8_t *data, size_t len);

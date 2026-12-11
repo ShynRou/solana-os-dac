@@ -254,7 +254,9 @@ static aud_voice_t *start_one(aud_engine_t *e, int ch, const aud_item_t *it, int
         }
     }
     if (extend && item_eff(e, c, it, AUD_P_SUSTAIN) == 0) {
-        uint32_t atk = (uint32_t)item_eff(e, c, it, AUD_P_ATTACK), dec = (uint32_t)item_eff(e, c, it, AUD_P_DECAY);
+        int32_t ia = item_eff(e, c, it, AUD_P_ATTACK), id = item_eff(e, c, it, AUD_P_DECAY);
+        aud_balance(item_eff(e, c, it, AUD_P_BALANCE), &ia, &id);
+        uint32_t atk = (uint32_t)ia, dec = (uint32_t)id;
         // plus a few ms: the envelope notices its own end up to a segment late
         uint32_t need = aud_ms_to_ticks(e, (atk < AUD_MIN_ATTACK_MS ? AUD_MIN_ATTACK_MS : atk) +
                                            (dec < 1 ? 1 : dec) + 4);
@@ -270,11 +272,25 @@ static aud_voice_t *start_one(aud_engine_t *e, int ch, const aud_item_t *it, int
     return v;
 }
 
+// Split (AUD_ITEM_SPLIT_*): 2..15 equal notes in the item's length. Step k starts
+// at len * k / split, so the rounding is spread and the last step ends with the item.
+static int item_split(const aud_item_t *it)
+{
+    int s = (it->flags >> AUD_ITEM_SPLIT_SHIFT) & 0xF;
+    return s > 1 ? s : 0;
+}
+
+static uint32_t split_at(uint32_t len, int split, int k)
+{
+    return (uint32_t)(((uint64_t)len * (uint32_t)k) / (uint32_t)split);
+}
+
 static void play_note(aud_engine_t *e, int ch, const aud_item_t *it)
 {
     aud_chan_t *c = &e->chans[ch];
     int n = item_notes(it);
     int mode = (it->flags >> AUD_ITEM_MODE_SHIFT) & 3;
+    int split = item_split(it);
     if (n > 1 && mode == AUD_NOTES_CHORD && aud_chan_is_mono(e, c)) {
         mode = AUD_NOTES_ARP;               // one voice: a chord can only be played in turn
     }
@@ -283,7 +299,16 @@ static void play_note(aud_engine_t *e, int ch, const aud_item_t *it)
     if (!step) {
         step = 1;
     }
-    if (n > 1 && mode == AUD_NOTES_ARP) {
+    if (split && mode != AUD_NOTES_SLIDE && (uint32_t)split <= len) {
+        // Cut into `split` equal notes, cycling through the item's notes (one note: a retrigger).
+        uint32_t first = split_at(len, split, 1);
+        start_one(e, ch, it, item_note(it, 0), first, it->tick, false);
+        aud_defer_t *d = defer_alloc(e);
+        if (d) {
+            *d = (aud_defer_t){ .it = *it, .due = it->tick + first, .end = it->tick + len, .used = 1,
+                                .kind = DF_ARP, .ch = (uint8_t)ch, .idx = 1 };
+        }
+    } else if (n > 1 && mode == AUD_NOTES_ARP) {
         start_one(e, ch, it, item_note(it, 0), step < len ? step : len, it->tick, false);
         if (step < len) {
             aud_defer_t *d = defer_alloc(e);
@@ -346,7 +371,16 @@ static void defers_run(aud_engine_t *e, uint32_t tick)
             continue;
         }
         uint32_t next = df.due + step;
+        int split = item_split(it);
+        uint32_t olen = it->v > 0 ? (uint32_t)it->v : 1;
+        if (df.kind == DF_ARP && split) {   // equal parts of the item's length
+            next = it->tick + split_at(olen, split, df.idx + 1);
+            step = next - df.due;
+        }
         bool more = (int32_t)(next - df.end) < 0;
+        if (df.kind == DF_ARP && split) {
+            more = df.idx + 1 < split;
+        }
         int note = item_note(it, df.idx % n);
         if (df.kind == DF_ARP) {
             uint32_t rem = df.end - df.due;
