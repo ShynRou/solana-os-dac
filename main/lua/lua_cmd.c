@@ -667,7 +667,9 @@ static int cmd_aot_dev(const char *arg)
     uint8_t key[32];
     char hex[65];
     if (arg && !strcmp(arg, "clear")) {
-        printf(lw_aot_dev_key_clear() ? "aotdev: cleared\n" : "aotdev: can't clear it\n");
+        bool ok = lw_aot_dev_key_clear();
+        printf(!ok ? "aotdev: can't clear it\n" : lw_aot_dev_key(key)
+               ? "aotdev: cleared the badge's key; the firmware's own key remains\n" : "aotdev: cleared\n");
         return 0;
     }
     if (arg) {
@@ -676,9 +678,11 @@ static int cmd_aot_dev(const char *arg)
             return 1;
         }
     }
-    if (lw_aot_dev_key(key)) {
+    int src = lw_aot_dev_key_source(key);
+    if (src != LW_AOT_DEVKEY_NONE) {
         lua_pkg_hex(hex, key, 32);
-        printf("aotdev: %s\n", hex);
+        printf("aotdev: %s (%s)\n", hex, src == LW_AOT_DEVKEY_NVS ? "set on this badge"
+               : "built into this firmware: `lua aotdev clear` can't remove it");
     } else {
         printf("aotdev: no developer key set\n");
     }

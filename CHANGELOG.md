@@ -8,6 +8,9 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Build-time developer key** (`CONFIG_SOLANA_AOT_DEV_KEY`, `sdkconfig.defaults`): the developer key can also be compiled in (64 hex digits of the
+  public key), so every badge flashed from the build trusts it without `lua aotdev`. A key set on the badge wins; `lua aotdev` says which one is in
+  use and `clear` removes only the NVS one. Empty by default. Not built or run on a badge.
 - **Developer key for native C apps over USB** (`main/lua/lua_aot_trust.c`, `lua_cmd.c`, `tools/aot-sign.py`, `apps/install.py --aot`): a badge can trust a
   second Ed25519 key, set with `lua aotdev <hex>` (NVS `aotdev/key`, separate from the store's cached key; `clear` removes it). While it is set,
   an `app.aot` signed by it runs like the store's (same launch checks: signature, then the slot's bytes hashed) and `lua recv <id> app.aot` is

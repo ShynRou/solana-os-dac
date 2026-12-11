@@ -1763,7 +1763,9 @@ store, permissions, test runs, code check, review, allowances and limits. What d
   `lua run <id>`. The console takes `app.aot` only on a badge with a developer key
   (next bullet), and any console write to `app.json` or `app.wasm` of an installed app
   deletes its `app.aot`, which would no longer match.
-- **Native code over USB, with your own key (custom firmware).** A badge can trust a
+- **Native code over USB, with your own key (custom firmware).** (To have every badge
+  built from the repo trust it, put its public hex in `CONFIG_SOLANA_AOT_DEV_KEY` in
+  `sdkconfig.defaults`: no `lua aotdev` step; a key set on the badge wins.) A badge can trust a
   second Ed25519 key, the developer's, besides the store's: `lua aotdev <64 hex>` sets
   it (kept in NVS, `lua aotdev clear` removes it, `lua aotdev` shows it). With it set, an
   `app.aot` signed by it runs like the store's, and `lua recv <id> app.aot <bytes> <sha256>`
