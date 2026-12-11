@@ -102,6 +102,12 @@ fade count, so a burst in one block keeps the cap. `voices = 1` is mono and
 
 ## Synthesis, voices and timelines
 
+- **Pulse width** (`aud_voice.c`, `pwm_warp`): a pulse thresholds the phase at `pw`; sine, saw
+  and triangle warp the phase piecewise-linearly (first `pw` of the cycle to the first half of the
+  wave) so every wave but noise has PWM; `pw` 0.5 skips the warp and is the plain wave.
+- **Harmony FM** (`aud_patch_t.fm_mode`, NRPN 19): the FM modulator's ratio is snapped to the nearest
+  of the 16 `aud_harmony_ratio()` intervals; the FM defaults (`fm_ratio` 1.05, `fm_depth` 0) are the
+  lowest values; `aud_fm_free_ratio()` gives the 16 free-mode steps from 1.05 to 2.
 - **FM** (`aud_voice.c`, `osc`): a sine modulator with its own phase, at
   `fm_ratio` times the carrier's step, adds up to +-1 cycle (`fm_depth` 1) to the
   carrier's phase. One loop per waveform with FM and one without; depth 0 takes the

@@ -177,6 +177,58 @@ TEST(test_fm)
     CHECK(render_note(&n, 60, fmn, 2, 100) == nh, "FM changed noise");
 }
 
+TEST(test_pwm_all_waves)
+{
+    // Pulse width reaches sine, saw and triangle (phase warp), not just the pulse; 0.5 is the plain wave;
+    // noise ignores it.
+    for (int w = AUD_WAVE_SINE; w <= AUD_WAVE_TRI; w++) {
+        aud_patch_t p = base_patch(w);
+        aud_pv_t half[1] = { { AUD_P_PW, 65536 / 2 } };
+        aud_pv_t narrow[1] = { { AUD_P_PW, 65536 / 5 } };
+        aud_pv_t wide[1] = { { AUD_P_PW, 65536 * 4 / 5 } };
+        uint64_t plain = render_note(&p, 60, NULL, 0, 200);
+        CHECK(render_note(&p, 60, half, 1, 200) == plain, "wave %d: pw 0.5 is not the plain wave", w);
+        uint64_t n = render_note(&p, 60, narrow, 1, 200), d = render_note(&p, 60, wide, 1, 200);
+        CHECK((n != plain && d != plain && n != d) || w == AUD_WAVE_PULSE, "wave %d: pulse width changed nothing", w);
+        // The pitch is kept.
+        render_note(&p, 60, narrow, 1, 400);
+        double f = freq_of(4000, 12000);
+        CHECK(fabs(f - 261.6) < 6, "wave %d: pw 0.2 moved the pitch to %.1f Hz", w, f);
+    }
+    aud_patch_t n = base_patch(AUD_WAVE_NOISE);
+    aud_pv_t pw[1] = { { AUD_P_PW, 65536 / 5 } };
+    CHECK(render_note(&n, 60, pw, 1, 100) == render_note(&n, 60, NULL, 0, 100), "pulse width changed noise");
+}
+
+TEST(test_fm_harmony)
+{
+    CHECK(aud_harmony_ratio(0) == 69905 && aud_harmony_ratio(15) == 6 * 65536, "harmony ends");
+    for (int i = 1; i < AUD_HARMONY_STEPS; i++) {
+        CHECK(aud_harmony_ratio(i) > aud_harmony_ratio(i - 1), "harmony step %d not rising", i);
+    }
+    CHECK(aud_fm_free_ratio(0) == (int32_t)(1.05 * 65536 + 0.5) && aud_fm_free_ratio(15) == 2 * 65536, "free steps ends");
+    CHECK(aud_fm_snap(AUD_FM_HARMONY, 98000) == 98304 && aud_fm_snap(AUD_FM_FREE, 98000) == 98000, "snap");
+    aud_patch_t d;
+    aud_patch_default(&d);
+    CHECK(d.p[AUD_P_FM_RATIO] == (int32_t)(1.05 * 65536 + 0.5) && d.p[AUD_P_FM_DEPTH] == 0 && d.fm_mode == AUD_FM_FREE,
+          "FM defaults are the lowest values");
+    // Harmony at ratio 1.51 renders as 3/2; free mode at 1.51 differs.
+    aud_patch_t p = base_patch(AUD_WAVE_SINE);
+    aud_pv_t a[2] = { { AUD_P_FM_DEPTH, 65536 / 2 }, { AUD_P_FM_RATIO, (int32_t)(1.51 * 65536) } };
+    aud_pv_t b[2] = { { AUD_P_FM_DEPTH, 65536 / 2 }, { AUD_P_FM_RATIO, 98304 } };
+    uint64_t free_h = render_note(&p, 60, a, 2, 200), exact = render_note(&p, 60, b, 2, 200);
+    p.fm_mode = AUD_FM_HARMONY;
+    CHECK(render_note(&p, 60, a, 2, 200) == exact && exact != free_h, "harmony does not snap to 3/2");
+    CHECK(render_note(&p, 60, b, 2, 200) == exact, "harmony at an exact interval changed");
+    // NRPN 19 switches a channel.
+    h_init(32000, 1, 0);
+    aud_patch_t q = base_patch(AUD_WAVE_SINE);
+    aud_assign(H.e, 0, new_patch(&q));
+    aud_cc(H.e, 0, 99, 1, 0), aud_cc(H.e, 0, 98, 19, 0), aud_cc(H.e, 0, 6, 0, 0), aud_cc(H.e, 0, 38, 1, 0);
+    h_render(64);
+    CHECK(H.e->chans[0].fm_mode_override == AUD_FM_HARMONY, "NRPN 19");
+}
+
 TEST(test_tilt_filter)
 {
     aud_patch_t dry = base_patch(AUD_WAVE_SAW);
@@ -846,13 +898,11 @@ TEST(test_configure_atomic)
 
 TEST(test_pulse_width_ignored_off_pulse)
 {
+    // Pulse width now also shapes sine, saw and triangle (test_pwm_all_waves); noise still ignores it.
     aud_pv_t pw[1] = { { AUD_P_PW, 65536 / 10 } };
-    for (int w = AUD_WAVE_SINE; w <= AUD_WAVE_TRI; w++) {
-        if (w == AUD_WAVE_PULSE) {
-            continue;
-        }
-        aud_patch_t p = base_patch(w);
-        CHECK(render_note(&p, 60, pw, 1, 100) == render_note(&p, 60, NULL, 0, 100), "wave %d reacts to pulse width", w);
+    {
+        aud_patch_t p = base_patch(AUD_WAVE_NOISE);
+        CHECK(render_note(&p, 60, pw, 1, 100) == render_note(&p, 60, NULL, 0, 100), "noise reacts to pulse width");
     }
     // Square = pulse at 50%: the default width; 5% and 95% are the edges.
     aud_patch_t p = base_patch(AUD_WAVE_PULSE);

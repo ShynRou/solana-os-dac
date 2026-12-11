@@ -514,7 +514,7 @@ void audio_synth_default(audio_synth_t *s)
     s->sustain = p.p[AUD_P_SUSTAIN] / 65536.0f;
     s->release = (float)p.p[AUD_P_RELEASE];
     s->cutoff = 1.0f;
-    s->fm_ratio = 2.0f;
+    s->fm_ratio = 1.05f;
     s->bits = 16;
     s->lfo_rate = 5.0f;
     s->volume = 1.0f;
@@ -542,6 +542,7 @@ static void to_patch(const audio_synth_t *s, aud_patch_t *p)
     }
     p->key_track = q16(s->key_track);
     p->lfo_cutoff = q16(s->lfo_cutoff);
+    p->fm_mode = (uint8_t)(s->fm_mode == AUD_FM_HARMONY ? AUD_FM_HARMONY : AUD_FM_FREE);
     p->noise = (uint8_t)(s->noise >= 0 && s->noise < AUD_NOISE_COUNT ? s->noise : AUD_NOISE_WHITE);
     p->voices = (uint8_t)(s->voices < 0 ? 0 : s->voices > AUD_VOICES ? AUD_VOICES : s->voices);
     p->legato = s->legato;

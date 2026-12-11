@@ -280,12 +280,18 @@ static void read_synth(lua_State *L, int t, audio_synth_t *s)
         int f = lua_gettop(L);
         s->fm_ratio = fnum(L, f, "ratio", s->fm_ratio);
         s->fm_depth = fnum(L, f, "depth", 0);
+        lua_getfield(L, f, "mode");
+        if (!lua_isnil(L, -1)) {
+            static const char *const fm_modes[] = { "free", "harmony", NULL };
+            s->fm_mode = luaL_checkoption(L, -1, NULL, fm_modes);
+        }
+        lua_pop(L, 1);
         lua_pop(L, 1);
     }
 }
 
 // audio.synth{wave=, noise=, voices=, mono=, legato=, reserve=, pw=, bits=, echo=, adsr={a,d,s,r},
-// filter={mode=, cutoff=, res=, env=, key_track=, tilt=}, fm={ratio=, depth=},
+// filter={mode=, cutoff=, res=, env=, key_track=, tilt=}, fm={ratio=, depth=, mode=},
 // lfo={rate=, vibrato=, tremolo=, cutoff=, delay=, phase=}, volume=, pan=, detune=, portamento=} -> handle
 static int l_synth(lua_State *L)
 {

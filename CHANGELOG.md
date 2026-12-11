@@ -8,6 +8,11 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio: Harmony FM mode, pulse width on every wave, FM at its lowest values** (`components/audio`, `docs/LUA_API.md`, `sdk/c/include/badge.h`; host tests only, not built or run on a badge):
+  `fm = {mode = "harmony"}` (`audio_synth_t.fm_mode`, `AUD_FM_HARMONY`, NRPN 19) keeps the FM modulator but snaps `fm_ratio` to one of 16 harmonic intervals
+  (`aud_harmony_ratio(0..15)`: 16/15 ... 6); `pulse_width` now works on sine, saw and triangle too (phase warp, same pitch, 0.5 is the plain wave; noise still ignores it);
+  the FM defaults are the lowest values (`fm_ratio` 1.05 instead of 2, `fm_depth` 0) and `aud_fm_free_ratio(0..15)` gives 16 steps from 1.05 to 2.
+
 - **Audio: output damping, attack/decay balance, split notes, clock while the DAC sleeps** (`components/audio`, `docs/LUA_API.md`, `docs/C_API.md`; host tests only, not built or run on a badge):
   `audio.damping(0..1)` / `audio_damping()` is a one-pole low-pass on the master output (corner 16 kHz down to 500 Hz, 1/65536 steps) for the harsh edges of
   square and saw waves; a new parameter `balance` (-8..8, `AUDIO_PARAM_BALANCE`, synth field, NRPN 18) moves the attack/decay midpoint with attack + decay unchanged;

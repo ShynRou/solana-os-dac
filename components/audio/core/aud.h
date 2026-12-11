@@ -125,6 +125,17 @@ enum { AUD_WAVE_SINE, AUD_WAVE_PULSE, AUD_WAVE_SAW, AUD_WAVE_TRI, AUD_WAVE_NOISE
 enum { AUD_NOISE_WHITE, AUD_NOISE_PINK, AUD_NOISE_BROWN, AUD_NOISE_METALLIC, AUD_NOISE_DIGITAL, AUD_NOISE_COUNT };
 // aud_patch_t.filter: 0 off, 1 resonant low-pass, 2 tilt (LP to bypass to HP by the tilt parameter).
 enum { AUD_FILTER_OFF, AUD_FILTER_LP, AUD_FILTER_TILT };
+// aud_patch_t.fm_mode. FREE: fm_ratio is any ratio 1.05..10. HARMONY: fm_ratio is snapped to the nearest
+// entry of the harmonic table (aud_harmony_ratio), so the modulator always sits on a musical interval.
+enum { AUD_FM_FREE, AUD_FM_HARMONY, AUD_FM_MODE_COUNT };
+#define AUD_HARMONY_STEPS 16
+// The harmonic ratio of step 0..15 (Q16, clamped): 16/15 9/8 6/5 5/4 4/3 3/2 8/5 5/3 16/9 15/8 2 5/2 3 4 5 6.
+// Step 0 is the closest harmonic.
+int32_t aud_harmony_ratio(int step);
+int32_t aud_fm_snap(int mode, int32_t ratio);   // mode FREE: unchanged; HARMONY: the nearest table entry
+// The free-mode FM frequency steps: 16 values from the lowest ratio (1.05) up to 2 (the old default).
+#define AUD_FM_FREE_STEPS 16
+int32_t aud_fm_free_ratio(int step);
 enum { AUD_LFO_PITCH = 1, AUD_LFO_AMP = 2, AUD_LFO_CUTOFF = 4 };
 
 // A synth patch: plain data (FR-14). Notes copy it when they start.
@@ -139,7 +150,7 @@ typedef struct {
     uint8_t legato;         // with voices = 1: a new note while one is held keeps its
                             // envelope and only changes pitch (glides with portamento)
     uint8_t reserve;        // voices other channels may not steal from this channel (0: none)
-    uint8_t reserved;
+    uint8_t fm_mode;        // AUD_FM_*: how fm_ratio is read
     int32_t p[AUD_P_COUNT]; // base values
     int32_t key_track;      // filter key tracking 0..1 (Q16)
     int32_t lfo_cutoff;     // LFO to cutoff depth, 0..1 of the cutoff range (Q16)
