@@ -1,5 +1,17 @@
 menu "Solana OS"
 
+    config SOLANA_AOT_DEV_KEY
+        string "Developer key for native C apps (Ed25519 public key, 64 hex digits)"
+        default ""
+        help
+            A second key, besides the App Store's, whose signature lets a C app's
+            app.aot run and be installed over USB (lua_aot.h "Developer key").
+            Empty: none, unless one is set on the badge with `lua aotdev <hex>`
+            (NVS, which takes precedence and can be cleared). A public key, not a
+            secret: tools/aot-sign.py keygen prints it. Whoever holds the private key
+            can run native code on every badge built with this setting, so leave it
+            empty in a build you give to others.
+
     config SOLANA_OS_SERVER_URL
         string "Badge server origin"
         default ""

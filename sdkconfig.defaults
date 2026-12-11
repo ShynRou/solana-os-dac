@@ -15,6 +15,11 @@ CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
 # stays empty). "server <url>" still overrides it; "server clear" comes back.
 CONFIG_SOLANA_OS_SERVER_URL="https://badge-api.solana.com"
 
+# Developer key for native C apps (main/lua/lua_aot.h "Developer key"; tools/aot-sign.py keygen prints it):
+# the Ed25519 PUBLIC key, 64 hex digits, that every badge built from this file trusts besides the App
+# Store's. Empty: none (set one per badge with `lua aotdev <hex>`). Never put the private key here.
+CONFIG_SOLANA_AOT_DEV_KEY=""
+
 # App metadata shown in About / info
 CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
 CONFIG_APP_PROJECT_VER="2.5.1"

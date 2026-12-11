@@ -113,7 +113,8 @@ bool lw_aot_key_answer(int status, const char *body, uint32_t gen);
 bool lw_aot_sig_ok(const uint8_t key[32], const uint8_t sha[32], const uint8_t sig[64]);
 
 // Developer key. A second trusted Ed25519 key, set by `lua aotdev <hex>` on
-// the console (NVS "aotdev"/"key", kept when the server identity changes).
+// the console (NVS "aotdev"/"key", kept when the server identity changes) or
+// built in (CONFIG_SOLANA_AOT_DEV_KEY).
 // While it is set, an app.aot signed by it runs like the store's, and `lua
 // recv` accepts app.aot over USB (lua_cmd.c) for an app whose app.json names
 // it with a signature that verifies under either key. The checks at launch
@@ -121,6 +122,10 @@ bool lw_aot_sig_ok(const uint8_t key[32], const uint8_t sha[32], const uint8_t s
 // private key (tools/aot-sign.py keygen) can run native code on this badge:
 // `lua aotdev clear` removes the trust.
 bool lw_aot_dev_key(uint8_t key[32]);
+// Where it comes from: NVS (`lua aotdev`, wins) or the build's default
+// (CONFIG_SOLANA_AOT_DEV_KEY, which `lua aotdev clear` can't remove).
+enum { LW_AOT_DEVKEY_NONE, LW_AOT_DEVKEY_NVS, LW_AOT_DEVKEY_BUILD };
+int lw_aot_dev_key_source(uint8_t key[32]);
 bool lw_aot_dev_key_save(const char *hex);
 bool lw_aot_dev_key_clear(void);
 // Which key vouches for an app.aot with this SHA-256 and signature.

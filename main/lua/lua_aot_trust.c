@@ -98,17 +98,29 @@ bool lw_aot_sig_ok(const uint8_t key[32], const uint8_t sha[32], const uint8_t s
     return n > 0 && (size_t)n < sizeof(msg) && ed25519_verify(key, (const uint8_t *)msg, (size_t)n, sig);
 }
 
-bool lw_aot_dev_key(uint8_t key[32])
+// The build's default (CONFIG_SOLANA_AOT_DEV_KEY, main/Kconfig.projbuild).
+#ifndef CONFIG_SOLANA_AOT_DEV_KEY
+#define CONFIG_SOLANA_AOT_DEV_KEY ""
+#endif
+
+int lw_aot_dev_key_source(uint8_t key[32])
 {
     char hex[65] = "";
     size_t len = sizeof(hex);
     nvs_handle_t h;
-    if (nvs_open(DEV_NS, NVS_READONLY, &h) != ESP_OK) {
-        return false;
+    if (nvs_open(DEV_NS, NVS_READONLY, &h) == ESP_OK) {
+        bool ok = nvs_get_str(h, DEV_KEY, hex, &len) == ESP_OK && lua_pkg_unhex(hex, key);
+        nvs_close(h);
+        if (ok) {
+            return LW_AOT_DEVKEY_NVS;
+        }
     }
-    bool ok = nvs_get_str(h, DEV_KEY, hex, &len) == ESP_OK && lua_pkg_unhex(hex, key);
-    nvs_close(h);
-    return ok;
+    return lua_pkg_unhex(CONFIG_SOLANA_AOT_DEV_KEY, key) ? LW_AOT_DEVKEY_BUILD : LW_AOT_DEVKEY_NONE;
+}
+
+bool lw_aot_dev_key(uint8_t key[32])
+{
+    return lw_aot_dev_key_source(key) != LW_AOT_DEVKEY_NONE;
 }
 
 bool lw_aot_dev_key_save(const char *hex)
