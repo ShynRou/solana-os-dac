@@ -61,6 +61,20 @@ int32_t aud_eff(const aud_engine_t *e, const aud_voice_t *v, int p)
 // ---------------------------------------------------------------------------
 // Envelope
 
+int32_t aud_eff_attack(const aud_engine_t *e, const aud_voice_t *v)
+{
+    int32_t a = aud_eff(e, v, AUD_P_ATTACK), d = aud_eff(e, v, AUD_P_DECAY);
+    aud_balance(aud_eff(e, v, AUD_P_BALANCE), &a, &d);
+    return a;
+}
+
+int32_t aud_eff_decay(const aud_engine_t *e, const aud_voice_t *v)
+{
+    int32_t a = aud_eff(e, v, AUD_P_ATTACK), d = aud_eff(e, v, AUD_P_DECAY);
+    aud_balance(aud_eff(e, v, AUD_P_BALANCE), &a, &d);
+    return d;
+}
+
 static int32_t env_rate(const aud_engine_t *e, int32_t ms, int32_t min_ms)
 {
     if (ms < min_ms) {
@@ -73,7 +87,7 @@ static int32_t env_rate(const aud_engine_t *e, int32_t ms, int32_t min_ms)
 static void enter_decay(aud_engine_t *e, aud_voice_t *v)
 {
     v->env = ENV_DECAY;
-    v->rate = env_rate(e, aud_eff(e, v, AUD_P_DECAY), 1);
+    v->rate = env_rate(e, aud_eff_decay(e, v), 1);
 }
 
 static void env_advance(aud_engine_t *e, aud_voice_t *v, int n)
@@ -192,10 +206,10 @@ void aud_voice_param(aud_engine_t *e, aud_voice_t *v, int p, int32_t value)
     cancel_ramp(e, v, p);
     v->note_abs[p] = aud_param_clamp(p, value);
     v->note_set |= 1u << p;
-    if (p == AUD_P_ATTACK && v->env == ENV_ATTACK && v->age == 0 && !v->pend) {
+    if ((p == AUD_P_ATTACK || p == AUD_P_DECAY || p == AUD_P_BALANCE) && v->env == ENV_ATTACK && v->age == 0 && !v->pend) {
         // A note's own attack arrives just after the voice started (the item's parameters are set on the
         // voice it got): the ramp was timed with the patch's attack, so re-time it before the first block.
-        v->rate = env_rate(e, aud_eff(e, v, AUD_P_ATTACK), AUD_MIN_ATTACK_MS);
+        v->rate = env_rate(e, aud_eff_attack(e, v), AUD_MIN_ATTACK_MS);
     }
 }
 
@@ -328,7 +342,7 @@ static bool voice_begin(aud_engine_t *e, aud_voice_t *v)
     v->fm_ratio = AUD_ONE;
     v->age = 0;
     v->env = ENV_ATTACK;
-    v->rate = env_rate(e, aud_eff(e, v, AUD_P_ATTACK), AUD_MIN_ATTACK_MS);
+    v->rate = env_rate(e, aud_eff_attack(e, v), AUD_MIN_ATTACK_MS);
     v->order = ++e->voice_order;
     // Portamento (CC 5, 65, 84)
     v->glide = 0;

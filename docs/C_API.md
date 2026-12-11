@@ -916,7 +916,7 @@ typedef struct { float ratio, depth; } audio_fm;                                
 typedef struct { const char *wave, *noise; float pw; int voices, legato;   // zero / NULL: the default
                  const audio_adsr *adsr; const audio_filter *filter; const audio_lfo *lfo;
                  float volume, pan, detune, portamento;
-                 int reserve, bits, echo; const audio_fm *fm; } audio_synth_opts;   // the last four: after 2.5.1
+                 int reserve, bits, echo; const audio_fm *fm; int balance; } audio_synth_opts;   // the last five: after 2.5.1 (balance: attack/decay balance -8..8)
 typedef struct { const char *file; int root, key_lo, key_hi; const audio_adsr *adsr;
                  int loop_start, loop_end; } audio_sample;
 
@@ -930,6 +930,7 @@ int audio_bank_add(int bank, const audio_sample *s);
 int audio_assign(int channel, int synth_or_bank);            // channels 0..15
 int audio_program(int bank_msb, int program, int synth_or_bank);   // what a program change selects
 int audio_volume(float v);                                   // 0..1
+int audio_damping(float level);                              // output low-pass 0..1, 0 off: softens square and saw edges
 ```
 
 Names are enums with a function that gives the engine's string, so a typo is a compile error:
@@ -1025,7 +1026,7 @@ typedef enum { AUDIO_ITEM_NOTE, AUDIO_ITEM_CC, AUDIO_ITEM_BEND, AUDIO_ITEM_PRESS
 typedef enum { AUDIO_MODE_CHORD, AUDIO_MODE_ARP, AUDIO_MODE_SLIDE } audio_note_mode;
 typedef struct { int32_t tick; audio_item_kind kind; int notes[4]; int n_notes; int velocity, length;
                  audio_note_mode mode; int step; const audio_param_value *params; int n_params;
-                 int controller, value; float amount; audio_param_t param; int id, ref; } audio_item;
+                 int controller, value; float amount; audio_param_t param; int id, ref; int split; } audio_item;
 typedef struct { int32_t at; audio_quant quant; int trim, kill, reset; } audio_edit_opts;   // all zero: next block
 
 audio_item audio_item_note(int32_t tick, int note, int velocity, int length);        // length in ticks
@@ -1047,7 +1048,7 @@ Item ticks count from the edit's start: for `audio_insert` the tick it returns, 
 `audio.update` is the same; an absolute tick there lands `from` ticks too late and leaves the items queued until the clock
 reaches them). Each returns the tick the edit applies at, or `BADGE_ERR`. Set the optional fields on the item
 you built: `.mode = AUDIO_MODE_ARP, .step = 240` for an arpeggio (one node, the engine expands
-it), `.params` / `.n_params` for up to 11 parameters on a note, `.id = 1` on a note and `.ref = 1`
+it), `.split = 4` to cut a note into 4 equal notes (a retrigger on one note, an arpeggio of exactly 4 steps on a list), `.params` / `.n_params` for up to 11 parameters on a note, `.id = 1` on a note and `.ref = 1`
 on a later item (a bend in semitones, a parameter) to change that note only. The `params`
 array and `notes` are read until the call returns, so a local array is fine.
 

@@ -1065,3 +1065,166 @@ TEST(test_item_attack_is_applied)
     int early = peak(0, 3200), mid = peak(14000, 18000);
     CHECK(early < mid / 4 && mid > 1000, "no slow attack: %d at 100 ms, %d at 500 ms", early, mid);
 }
+
+// ---------------------------------------------------------------------------
+// Output damping, attack/decay balance, split notes
+
+// Sum of (sample - previous)^2: how much edge there is.
+static uint64_t edge_energy(size_t from)
+{
+    uint64_t s = 0;
+    for (size_t i = from + 1; i < H.frames; i++) {
+        int64_t d = pcm_l(i) - pcm_l(i - 1);
+        s += (uint64_t)(d * d) >> 8;        // a step's total variation is the same through any low-pass: take the squares
+    }
+    return s;
+}
+
+static uint64_t damped_edges(uint32_t level, int wave)
+{
+    aud_patch_t p = base_patch(wave);
+    h_init(32000, 1, 0);
+    aud_set_damping(H.e, level);
+    aud_assign(H.e, 0, new_patch(&p));
+    aud_note_on(H.e, 0, 69, 100, 0, NULL, 0);
+    h_render_ms(300);
+    return edge_energy(3200);
+}
+
+TEST(test_damping)
+{
+    for (int w = AUD_WAVE_PULSE; w <= AUD_WAVE_SAW; w++) {
+        uint64_t off = damped_edges(0, w), lo = damped_edges(8000, w), mid = damped_edges(32768, w),
+                 hi = damped_edges(65536, w);
+        CHECK(off > lo && lo > mid && mid > hi, "wave %d: edges %llu %llu %llu %llu do not fall with the level", w,
+              (unsigned long long)off, (unsigned long long)lo, (unsigned long long)mid, (unsigned long long)hi);
+    }
+    // Off is bit-exact bypass, and steps of 1/65536 are all distinct and smooth (no jumps in the coefficient).
+    uint64_t a = damped_edges(0, AUD_WAVE_SAW);
+    h_init(32000, 1, 0);
+    aud_patch_t p = base_patch(AUD_WAVE_SAW);
+    aud_assign(H.e, 0, new_patch(&p));
+    aud_note_on(H.e, 0, 69, 100, 0, NULL, 0);
+    h_render_ms(300);
+    CHECK(edge_energy(3200) == a, "damping 0 changes the sound");
+    int32_t prev = 0;
+    for (uint32_t l = 1; l <= 65536; l += 4096) {
+        aud_set_damping(H.e, l);
+        CHECK(H.e->damp_a > 0 && H.e->damp_a < 65536 && (l == 1 || H.e->damp_a <= prev), "coefficient %d at %u", H.e->damp_a, l);
+        prev = H.e->damp_a;
+    }
+    aud_set_damping(H.e, 1000000);
+    CHECK(H.e->damp_level == 65536, "level is clamped");
+    // A 500 Hz-ish corner at the top: a 4 kHz sine loses most of its level.
+    aud_patch_t s = base_patch(AUD_WAVE_SINE);
+    h_init(32000, 1, 0);
+    aud_assign(H.e, 0, new_patch(&s));
+    aud_note_on(H.e, 0, 107, 100, 0, NULL, 0);     // ~3.9 kHz
+    h_render_ms(100);
+    int plain = 0;
+    for (size_t i = 1600; i < H.frames; i++) plain = abs(pcm_l(i)) > plain ? abs(pcm_l(i)) : plain;
+    h_init(32000, 1, 0);
+    aud_set_damping(H.e, 65536);
+    aud_assign(H.e, 0, new_patch(&s));
+    aud_note_on(H.e, 0, 107, 100, 0, NULL, 0);
+    h_render_ms(100);
+    int dark = 0;
+    for (size_t i = 1600; i < H.frames; i++) dark = abs(pcm_l(i)) > dark ? abs(pcm_l(i)) : dark;
+    CHECK(dark * 4 < plain && plain > 1000, "full damping leaves %d of %d at 3.9 kHz", dark, plain);
+}
+
+TEST(test_balance)
+{
+    int32_t a = 100, d = 300;
+    aud_balance(0, &a, &d);
+    CHECK(a == 100 && d == 300, "balance 0 changes the pair");
+    for (int b = -8; b <= 8; b++) {
+        a = 100, d = 300;
+        aud_balance(b, &a, &d);
+        CHECK(a + d == 400, "balance %d: total %d", b, a + d);
+        CHECK(a >= 0 && d >= 0, "balance %d: %d/%d", b, a, d);
+    }
+    a = 100, d = 300;
+    aud_balance(-8, &a, &d);
+    CHECK(a == 0 && d == 400, "-8: %d/%d", a, d);
+    a = 100, d = 300;
+    aud_balance(8, &a, &d);
+    CHECK(a == 400 && d == 0, "+8: %d/%d", a, d);
+    int32_t prev = 1000;
+    for (int b = 8; b >= -8; b--) {
+        a = 100, d = 300;
+        aud_balance(b, &a, &d);
+        CHECK(a <= prev, "attack not monotonic at %d", b);
+        prev = a;
+    }
+    CHECK(aud_param_find("balance") == AUD_P_BALANCE && aud_param_clamp(AUD_P_BALANCE, 20) == 8 &&
+              aud_param_clamp(AUD_P_BALANCE, -20) == -8 && aud_param_from_q16(AUD_P_BALANCE, -3 * 65536) == -3,
+          "balance range");
+    aud_item_t it = { 0 };
+    int32_t v;
+    CHECK(aud_item_set_param(&it, AUD_P_BALANCE, -5) && aud_item_get_param(&it, AUD_P_BALANCE, &v) && v == -5, "item balance %d", v);
+
+    // Where the note peaks: a 200 ms attack + 200 ms decay, sustain 0, as a timeline note.
+    int bal[3] = { -8, 0, 6 }, peak_at[3];
+    for (int k = 0; k < 3; k++) {
+        h_init(32000, 1, 0);
+        aud_patch_t p = base_patch(AUD_WAVE_SINE);
+        p.p[AUD_P_ATTACK] = 200;
+        p.p[AUD_P_DECAY] = 200;
+        p.p[AUD_P_SUSTAIN] = 0;
+        p.p[AUD_P_RELEASE] = 10;
+        aud_assign(H.e, 0, new_patch(&p));
+        aud_item_t n = { .tick = 0, .kind = AUD_IT_NOTE, .a = 69, .b = 127, .v = 960 };
+        aud_item_set_param(&n, AUD_P_BALANCE, bal[k]);
+        aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &n, 1, NULL);
+        h_render_ms(900);
+        int best = 0;
+        size_t at = 0;
+        for (size_t i = 0; i + 32 < H.frames; i += 32) {
+            int m = 0;
+            for (size_t j = i; j < i + 32; j++) m = abs(pcm_l(j)) > m ? abs(pcm_l(j)) : m;
+            if (m > best) best = m, at = i;
+        }
+        peak_at[k] = (int)(at * 1000 / 32000);
+    }
+    CHECK(peak_at[0] < 30, "-8: peak at %d ms", peak_at[0]);
+    CHECK(peak_at[1] > 150 && peak_at[1] < 250, "0: peak at %d ms", peak_at[1]);
+    CHECK(peak_at[2] > 280 && peak_at[2] < 380, "+6: peak at %d ms (attack 300)", peak_at[2]);
+}
+
+// The arpeggiator: a note cut into N equal notes within its length.
+TEST(test_split_note)
+{
+    h_init(32000, 1, 0);
+    aud_patch_t p = base_patch(AUD_WAVE_SINE);
+    p.voices = 1;
+    aud_assign(H.e, 0, new_patch(&p));
+    aud_transport(H.e, 120 * 65536, 96, 4, 0);
+    // one note, 384 ticks (one bar), 4 equal notes of 96
+    aud_item_t it = { .tick = 0, .kind = AUD_IT_NOTE, .a = 60, .b = 100, .v = 384 };
+    it.flags = 4 << AUD_ITEM_SPLIT_SHIFT;
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, &(aud_edit_opts_t){ .at = 96 });
+    // seven notes in 400 ticks, not a multiple: spacing within one tick of equal
+    aud_item_t u = { .tick = 0, .kind = AUD_IT_NOTE, .a = 62, .b = 100, .v = 400, .nnotes = 2, .notes = { 66 } };
+    u.flags = 7 << AUD_ITEM_SPLIT_SHIFT;
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &u, 1, &(aud_edit_opts_t){ .at = 96 + 384 });
+    h_render_ms(6000);
+    int n60 = h_count(AUD_TRACE_START, 0, 60), n62 = h_count(AUD_TRACE_START, 0, 62), n66 = h_count(AUD_TRACE_START, 0, 66);
+    CHECK(n60 == 4, "split 4: %d notes started", n60);
+    CHECK(n62 + n66 == 7 && n62 == 4 && n66 == 3, "split 7 over two notes: %d + %d", n62, n66);
+    const trace_ev_t *a = h_find(AUD_TRACE_START, 0, 60, 0), *b = h_find(AUD_TRACE_START, 0, 60, 1);
+    const trace_ev_t *z = h_find(AUD_TRACE_START, 0, 60, 3);
+    if (a && b && z) {
+        CHECK(b->tick - a->tick == 96 && z->tick - a->tick == 288, "starts at %u %u", b->tick - a->tick, z->tick - a->tick);
+    }
+    // the last of the split notes ends with the item
+    const trace_ev_t *e3 = h_find(AUD_TRACE_RELEASE, 0, 60, 3);
+    CHECK(e3 && a && e3->tick - a->tick <= 384, "last note ends at %u", e3 ? e3->tick - a->tick : 0);
+    // split 0 and 1: one note as before
+    h_init(32000, 1, 0);
+    aud_assign(H.e, 0, new_patch(&p));
+    it.flags = 1 << AUD_ITEM_SPLIT_SHIFT;
+    aud_edit(H.e, AUD_ED_INSERT, 0, 0, 0, &it, 1, NULL);
+    h_render_ms(3000);
+    CHECK(h_count(AUD_TRACE_START, 0, 60) == 1, "split 1 retriggers");
+}

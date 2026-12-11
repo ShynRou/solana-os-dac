@@ -40,6 +40,7 @@ static const param_def_t s_params[AUD_P_COUNT] = {
     [AUD_P_LFO_PHASE] = {"lfo_phase", 0, 0, Q(360), 0, 0},
     [AUD_P_BITS] = {"bits", 16, 4, 16, 0, 1},
     [AUD_P_ECHO] = {"echo", 0, 0, AUD_ECHO_MAX, 0, 1},
+    [AUD_P_BALANCE] = {"balance", 0, -8, 8, 0, 1},
 };
 
 _Static_assert(AUD_P_COUNT <= 32, "parameter sets are 32-bit masks");
@@ -278,6 +279,34 @@ void aud_reset(aud_engine_t *e)
 void aud_set_master(aud_engine_t *e, uint32_t gain_q16)
 {
     e->master_target = gain_q16 > 4 * AUD_ONE ? 4 * AUD_ONE : gain_q16;
+}
+
+// Damping: fc = 16 kHz * 2^(-5 x level) (500 Hz at full), a one-pole low-pass
+// with a = x / (1 + x), x = 2 pi fc / rate: fine to a few percent below fs/6.
+void aud_set_damping(aud_engine_t *e, uint32_t level_q16)
+{
+    if (level_q16 > AUD_ONE) {
+        level_q16 = AUD_ONE;
+    }
+    if (level_q16 == e->damp_level) {
+        return;
+    }
+    e->damp_level = level_q16;
+    if (!level_q16) {
+        e->damp_a = 0;
+        return;
+    }
+    uint32_t oct5 = level_q16 * 5;                       // octaves down, Q16
+    uint32_t whole = oct5 >> 16;
+    int64_t f = oct5 & 0xFFFF;                           // fraction, Q16
+    // 2^-f ~ 1 - 0.6931 f + 0.2402 f^2 - 0.0555 f^3 (error < 0.0005)
+    int64_t f2 = (f * f) >> 16, f3 = (f2 * f) >> 16;
+    int64_t p = 65536 - ((f * 45426) >> 16) + ((f2 * 15741) >> 16) - ((f3 * 3637) >> 16);
+    int64_t fc = ((int64_t)16000 * p) >> (16 + whole);   // Hz
+    // x Q16 = 2 pi fc / rate
+    int64_t x = (fc * 411775) / (int64_t)e->rate;        // 2 pi * 65536 = 411775
+    int64_t a = (x << 16) / (65536 + x);
+    e->damp_a = (int32_t)(a < 1 ? 1 : a > 65535 ? 65535 : a);
 }
 
 void aud_set_trace(aud_engine_t *e, aud_trace_fn fn, void *ud)
@@ -970,6 +999,12 @@ static void master(aud_engine_t *e, int16_t *out, int frames)
                     s ^= s << 13, s ^= s >> 17, s ^= s << 5;
                     e->dither_rng = s;
                     y += (int32_t)(s & 0xFF) - (int32_t)((s >> 8) & 0xFF);  // TPDF, +-1 LSB
+                }
+                if (e->damp_a) {                                 // one-pole low-pass, state in Q8
+                    e->damp_y[c] += (int32_t)(((int64_t)(y - e->damp_y[c]) * e->damp_a) >> 16);
+                    y = e->damp_y[c];
+                } else {
+                    e->damp_y[c] = y;                            // bypassed: keep the state current
                 }
                 y = soft_clip(y >> 8, &clipped);
                 out[(off + i) * e->nch + c] = (int16_t)y;

@@ -52,6 +52,7 @@ static const char *TAG = "audio";
 #define TASK_STACK      4096
 #define WRITE_TIMEOUT   200                 // ms; the ring drains a block in 5 to 12 ms
 #define SLEEP_POLL_MS   100
+#define SLEEP_CATCHUP_BLOCKS 32             // blocks rendered per poll to keep the clock running while the DAC sleeps
 
 static SemaphoreHandle_t s_lock;
 static bool s_avail;
@@ -68,6 +69,7 @@ static TaskHandle_t s_task;
 static SemaphoreHandle_t s_done;
 static atomic_bool s_quit, s_asleep;
 static atomic_uint s_kick;                  // bumped by every call: work may be waiting
+static atomic_uint s_damp;                  // output damping Q16 (the app's)
 static atomic_uint s_gain;                  // master gain Q16 (Settings x app)
 static int16_t s_buf[BLOCK * 2];
 
@@ -152,6 +154,7 @@ static void mixer_task(void *arg)
     uint32_t block_us = (uint32_t)((uint64_t)BLOCK * 1000000 / s_rate);
     uint32_t silence = (uint32_t)CONFIG_SOLANA_AUDIO_SILENCE_S * s_rate;
     uint32_t avg = 0;
+    int64_t slept_us = 0;                   // the clock the sleeping loop has rendered up to
 #if CONFIG_SOLANA_AUDIO_AUTOMUTE
     // The DAC is muted after AUD_AUTOMUTE_HOLD_MS of silence (core/aud_automute.h) and unmuted before the
     // first audible block is written. The ring is full of silence then, so the unmute and its ramp finish
@@ -163,6 +166,21 @@ static void mixer_task(void *arg)
         if (atomic_load(&s_asleep)) {
             unsigned k = atomic_load(&s_kick);
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(SLEEP_POLL_MS));
+            // The transport clock keeps its pace while the DAC sleeps: an app steering a cursor or a
+            // pattern loop off it (an empty pattern is silent, so the DAC sleeps) must not see it stop.
+            // The idle engine renders into the buffer and nothing is written.
+            int64_t now = esp_timer_get_time();
+            int64_t due = (now - slept_us) / (int64_t)block_us;
+            if (due > SLEEP_CATCHUP_BLOCKS) {
+                due = SLEEP_CATCHUP_BLOCKS;
+            }
+            for (int64_t b = 0; b < due; b++) {
+                aud_render(s_eng, s_buf, BLOCK);
+            }
+            slept_us += (due ? due : 0) * (int64_t)block_us;
+            if (now - slept_us > (int64_t)block_us * SLEEP_CATCHUP_BLOCKS) {
+                slept_us = now;                 // far behind (a long stall): don't chase it
+            }
             if (atomic_load(&s_kick) == k || atomic_load(&s_quit)) {
                 continue;
             }
@@ -174,6 +192,7 @@ static void mixer_task(void *arg)
         }
         unsigned k = atomic_load(&s_kick);
         aud_set_master(s_eng, atomic_load(&s_gain));
+        aud_set_damping(s_eng, atomic_load(&s_damp));
         int64_t t0 = esp_timer_get_time();
         aud_render(s_eng, s_buf, BLOCK);
         uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
@@ -197,6 +216,7 @@ static void mixer_task(void *arg)
         audio_port_write(s_buf, BLOCK, WRITE_TIMEOUT);
         if (aud_idle_frames(s_eng) >= silence && atomic_load(&s_kick) == k) {
             atomic_store(&s_asleep, true);
+            slept_us = esp_timer_get_time();
             // A call that raced the store above bumped s_kick: the next
             // pass sees it and wakes straight away.
             audio_port_sleep(true);
@@ -239,6 +259,7 @@ static void stop_locked(void)
     s_used = false;
     s_tone_patch = 0;
     s_app_vol = 65536;
+    atomic_store(&s_damp, 0);
     update_gain();
 }
 
@@ -514,6 +535,7 @@ static void to_patch(const audio_synth_t *s, aud_patch_t *p)
         { AUD_P_PORTA, s->portamento }, { AUD_P_TILT, s->tilt }, { AUD_P_FM_RATIO, s->fm_ratio },
         { AUD_P_FM_DEPTH, s->fm_depth }, { AUD_P_LFO_PHASE, s->lfo_phase },
         { AUD_P_BITS, s->bits ? (float)s->bits : 16.0f }, { AUD_P_ECHO, (float)s->echo },
+        { AUD_P_BALANCE, (float)s->balance },
     };
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); i++) {
         p->p[m[i].param] = aud_param_from_q16(m[i].param, q16(m[i].v));
@@ -875,6 +897,16 @@ int audio_volume(float v)
     float a = v < 0 ? 0 : v > 1 ? 1 : v;
     s_app_vol = (uint32_t)lrintf(a * 65536.0f);
     update_gain();
+    return AUD_OK;
+}
+
+int audio_damping(float level)
+{
+    if (!s_avail) {
+        return AUD_ERR_NODEV;
+    }
+    float a = level < 0 ? 0 : level > 1 ? 1 : level;
+    atomic_store(&s_damp, (uint32_t)lrintf(a * 65536.0f));
     return AUD_OK;
 }
 

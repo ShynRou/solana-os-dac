@@ -8,6 +8,12 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Audio: output damping, attack/decay balance, split notes, clock while the DAC sleeps** (`components/audio`, `docs/LUA_API.md`, `docs/C_API.md`; host tests only, not built or run on a badge):
+  `audio.damping(0..1)` / `audio_damping()` is a one-pole low-pass on the master output (corner 16 kHz down to 500 Hz, 1/65536 steps) for the harsh edges of
+  square and saw waves; a new parameter `balance` (-8..8, `AUDIO_PARAM_BALANCE`, synth field, NRPN 18) moves the attack/decay midpoint with attack + decay unchanged;
+  a note item's `split = N` (2..15) cuts the note into N equal notes (a retrigger on one note: the arpeggiator on a mono synth); and the mixer keeps the transport clock
+  running while the DAC sleeps (it used to stop after 10 s of silence, freezing anything steered by `audio.clock()`, such as a pattern loop over an empty patch).
+
 - **Build-time developer key** (`CONFIG_SOLANA_AOT_DEV_KEY`, `sdkconfig.defaults`): the developer key can also be compiled in (64 hex digits of the
   public key), so every badge flashed from the build trusts it without `lua aotdev`. A key set on the badge wins; `lua aotdev` says which one is in
   use and `clear` removes only the NVS one. Empty by default. Not built or run on a badge.

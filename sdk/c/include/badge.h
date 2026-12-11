@@ -1449,6 +1449,7 @@ typedef struct {
     int bits;                   // bit crusher: 4, 8, 12 (16 and 0: off)
     int echo;                   // one repeat of every note, this many ticks later (0: off)
     const audio_fm *fm;
+    int balance;                // attack/decay balance -8..8 (0: as set): attack + decay keeps its total, negative = sharper attack
 } audio_synth_opts;
 
 // One sample of a bank: a mono WAV (PCM 8/16 bit or IMA ADPCM) bundled with the app.
@@ -1563,6 +1564,9 @@ static inline void badge__push_audio_synth(const audio_synth_opts *o)
     }
     if (o->echo) {
         badge__seti("echo", o->echo);
+    }
+    if (o->balance) {
+        badge__seti("balance", o->balance);
     }
     badge__push_audio_adsr("adsr", o->adsr);
     if (o->filter) {
@@ -1760,6 +1764,13 @@ static inline int audio_all_off(int kill) // release every voice (kill: a 2 ms f
     return badge__call_ok(1);
 }
 
+static inline int audio_damping(float level) // output low-pass 0..1 (0: off), softens square and saw edges; the app's, reset when it ends
+{
+    badge__fn("audio.damping");
+    sos_push_num(level);
+    return badge__call_ok(1);
+}
+
 static inline int audio_volume(float v) // the app's volume 0..1, under the Settings volume
 {
     badge__fn("audio.volume");
@@ -1927,6 +1938,7 @@ typedef enum {
     AUDIO_PARAM_LFO_PHASE,
     AUDIO_PARAM_BITS,
     AUDIO_PARAM_ECHO,
+    AUDIO_PARAM_BALANCE,
     AUDIO_PARAM_COUNT
 } audio_param_t;
 
@@ -1936,7 +1948,7 @@ static inline const char *audio_param_name(audio_param_t p)
         "volume",       "pan",           "cutoff",         "resonance",  "attack",   "decay",
         "sustain",      "release",       "vibrato_rate",   "vibrato_depth", "vibrato_delay", "tremolo_depth",
         "pulse_width",  "detune",        "filter_env",     "portamento", "fm_ratio", "fm_depth",
-        "tilt",         "lfo_phase",     "bits",           "echo"};
+        "tilt",         "lfo_phase",     "bits",           "echo",       "balance"};
     return (unsigned)p < AUDIO_PARAM_COUNT ? names[p] : "";
 }
 
@@ -2390,6 +2402,7 @@ typedef struct {
     audio_param_t param;             // PARAM
     int id;                          // a name (1..255) for this note, inside this edit ...
     int ref;                         // ... and, on an item, the note (id) it applies to
+    int split;                       // AUDIO_ITEM_NOTE, 2..15: cut the note into this many equal notes (one note: a retrigger; a list: an arpeggio of exactly this many steps); replaces step (0 and 1: off)
 } audio_item;
 
 static inline audio_item audio_item_note(int32_t tick, int note, int velocity, int length)
@@ -2479,6 +2492,9 @@ static inline void badge__push_audio_item(const audio_item *it)
         }
         if (it->step) {
             badge__seti("step", it->step);
+        }
+        if (it->split > 1) {
+            badge__seti("split", it->split);
         }
         if (it->params && it->n_params > 0) {
             sos_new_table();

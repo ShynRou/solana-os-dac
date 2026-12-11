@@ -100,6 +100,9 @@ typedef enum {
     AUD_P_LFO_PHASE,        // LFO phase at note start, degrees 0..360 (Q16)
     AUD_P_BITS,             // bit crusher: 4, 8, 12 or 16 (16 = off); other values round up
     AUD_P_ECHO,             // echo delay in ticks, 0 = no echo (timeline notes)
+    AUD_P_BALANCE,          // attack/decay balance -8..8 (whole steps, 0 = as set): moves the attack-decay
+                            // midpoint, attack + decay stays the same. Negative: sharper attack, longer
+                            // decay (-8: the attack is as short as it gets). Positive: the other way.
     AUD_P_COUNT
 } aud_param_t;
 
@@ -188,6 +191,12 @@ enum {
 #define AUD_ITEM_ECHO       0x02
 #define AUD_ITEM_MODE_SHIFT 2
 enum { AUD_NOTES_CHORD, AUD_NOTES_ARP, AUD_NOTES_SLIDE };
+// flags bits 4..7: split. 2..15 cuts the item's length into that many equal
+// notes (the last takes the rounding), cycling through the item's notes: a
+// retrigger of one note, or an arpeggio of exactly N steps. 0 and 1: off. It
+// takes the place of `step`, and on one voice it is what the arpeggiator glyph does.
+#define AUD_ITEM_SPLIT_SHIFT 4
+#define AUD_ITEM_SPLIT_MAX   15
 
 typedef struct {
     uint32_t tick;          // in an edit: offset from the edit's start
@@ -275,6 +284,11 @@ void aud_set_trace(aud_engine_t *e, aud_trace_fn fn, void *ud);
 // [C] Master gain (Q16, smoothed), and whether TPDF dither is on.
 void aud_set_master(aud_engine_t *e, uint32_t gain_q16);
 void aud_set_dither(aud_engine_t *e, bool on);
+// [C] Output damping: a one-pole low-pass on the master output that softens the
+// edges of square and saw waves (and anything else fast). level Q16, 0 = off,
+// 65536 = darkest; exponential from 16 kHz (just above 0) down to 500 Hz, 65536
+// steps. Smooth: changes take effect at once without clicks.
+void aud_set_damping(aud_engine_t *e, uint32_t level_q16);
 // [C] Pitch loudness compensation of synthesized voices (default on; samples are never touched).
 void aud_set_pitch_comp(aud_engine_t *e, bool on);
 // [C] Frames since the last sounding voice or pending event (0 while busy).

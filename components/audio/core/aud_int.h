@@ -349,6 +349,9 @@ struct aud_engine {
     // Master
     uint32_t master, master_target; // Q16
     uint32_t lim_gain;              // Q16
+    uint32_t damp_level;            // Q16, as set
+    int32_t damp_a;                 // one-pole coefficient Q16, 0 = bypass
+    int32_t damp_y[2];              // filter state, Q8 like the master stage
     bool dither;
     bool pitch_comp_off;            // pitch loudness compensation (aud_pitch_gain_q16) is on unless set
     uint32_t dither_rng;
@@ -377,6 +380,22 @@ static inline int32_t aud_mul16(int32_t a, int32_t b)
 {
     return (int32_t)(((int64_t)a * b) >> 16);
 }
+// Attack/decay balance (AUD_P_BALANCE): the pair in ms moves so that attack +
+// decay stays the same. 0 keeps them, -8 takes the attack to nothing, +8 the decay.
+static inline void aud_balance(int32_t bal, int32_t *atk, int32_t *dec)
+{
+    int32_t a = *atk, d = *dec, t = a + d;
+    if (bal < 0) {
+        a = (int32_t)(((int64_t)a * (8 + (bal < -8 ? -8 : bal))) / 8);
+        d = t - a;
+    } else if (bal > 0) {
+        d = (int32_t)(((int64_t)d * (8 - (bal > 8 ? 8 : bal))) / 8);
+        a = t - d;
+    }
+    *atk = a;
+    *dec = d;
+}
+
 static inline int32_t aud_clampi(int32_t v, int32_t lo, int32_t hi)
 {
     return v < lo ? lo : v > hi ? hi : v;
@@ -405,6 +424,8 @@ void aud_voice_param(aud_engine_t *e, aud_voice_t *v, int p, int32_t value);
 void aud_voice_ramp(aud_engine_t *e, aud_voice_t *v, int p, int32_t value, uint32_t ms);
 void aud_voice_clear_ramps(aud_engine_t *e, aud_voice_t *v);
 int32_t aud_eff(const aud_engine_t *e, const aud_voice_t *v, int p);
+int32_t aud_eff_attack(const aud_engine_t *e, const aud_voice_t *v);    // ms, after the balance
+int32_t aud_eff_decay(const aud_engine_t *e, const aud_voice_t *v);
 uint16_t aud_chan_instr(const aud_engine_t *e, const aud_chan_t *c);   // the handle map entry (H_*) in force
 bool aud_chan_is_mono(const aud_engine_t *e, const aud_chan_t *c);
 uint32_t aud_ms_to_ticks(const aud_engine_t *e, uint32_t ms);          // rounded up
