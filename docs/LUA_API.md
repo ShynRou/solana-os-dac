@@ -2952,6 +2952,10 @@ bundled path like `lib/quiz.lua` (for a C app, `app.wasm` instead of `main.lua`)
   end) and wait for `recv: more <n>` before sending more, so the card is never written
   while data is arriving. It ends with `recv: ok <bytes>` once the size and SHA-256
   match, or `recv: error <why>` (5 s without data is a timeout), keeping the old file.
+  `<file>` may also be `app.aot`, but only with a developer key set (`lua aotdev <hex>`,
+  [C_API.md "Develop and publish"](C_API.md#develop-and-publish)) and only the file the
+  installed app's `app.json` names in `code.aot` with a verifying signature: send `app.json`
+  and `app.wasm` first, `app.aot` last. `lua rm <id> app.aot` removes it again.
 - `lua sums <id>` prints `<sha256> <bytes> <file>` for each file of an installed app,
   then `sums: <n> files` (0 if it isn't installed), so a tool can skip what's already
   there. Run on badge works this way.

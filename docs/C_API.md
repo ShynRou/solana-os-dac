@@ -1760,8 +1760,27 @@ store, permissions, test runs, code check, review, allowances and limits. What d
 - **Locally**, build with `badge-cc` and copy the module over the serial console, which
   takes `app.wasm` like any app file (LUA_API.md "Console"):
   `lua recv <id> app.wasm <bytes> <sha256>` (and `app.json`, data files), then
-  `lua run <id>`. The console never takes `app.aot`, and any console write to an
-  installed app deletes its `app.aot`, which would no longer match.
+  `lua run <id>`. The console takes `app.aot` only on a badge with a developer key
+  (next bullet), and any console write to `app.json` or `app.wasm` of an installed app
+  deletes its `app.aot`, which would no longer match.
+- **Native code over USB, with your own key (custom firmware).** A badge can trust a
+  second Ed25519 key, the developer's, besides the store's: `lua aotdev <64 hex>` sets
+  it (kept in NVS, `lua aotdev clear` removes it, `lua aotdev` shows it). With it set, an
+  `app.aot` signed by it runs like the store's, and `lua recv <id> app.aot <bytes> <sha256>`
+  is accepted, but only for the exact file the installed `app.json` names in `code.aot`
+  (this build's target, SHA-256, size, a signature that verifies under either key). The
+  steps, with `tools/aot-sign.py` (needs `pip install cryptography`):
+  1. `python3 tools/aot-sign.py keygen dev.key`: private key (mode 600) and the public hex;
+  2. on the badge console, `lua aotdev <public hex>`;
+  3. `tools/cc/badge-cc <app dir> -o app.wasm --aot app.aot`: the store's `wamrc` flags;
+  4. `python3 tools/aot-sign.py sign app.aot --key dev.key --manifest <app dir>/app.json`:
+     writes `code.aot` {target, sha256, size, sig} and keeps the rest of the manifest;
+  5. `python3 apps/install.py <app dir> --aot app.aot --port ... --run`: sends `app.json`
+     and `app.wasm`, then `app.aot` last (they delete it), then prints `lua aot <id>`'s verdict.
+  Roll back with `lua rm <id> app.aot` (the app runs `app.wasm` again) or `lua aotdev clear`
+  (the signature no longer verifies, so the same). Keep `dev.key` private: whoever holds it
+  can run native code on every badge that trusts the public key. Re-sign after a change of
+  `AOT_TARGET`.
 - **`lua mem`** after a run says which form ran (`app.wasm (interpreted)` or
   `app.aot (native)`), the app's heap peak, and the most instructions (interpreted) or
   native time a callback used, against the limit; native, also the flash slot, whether
@@ -1792,7 +1811,8 @@ store, permissions, test runs, code check, review, allowances and limits. What d
 - **WebAssembly from anyone.** The interpreter enforces the sandbox whoever compiled the
   module, so a badge runs an `app.wasm` from anywhere: the store, Run on badge, the
   console.
-- **Native code only from the store, signed.** `app.aot` is machine code for the badge's
+- **Native code only from the store, signed** (or, on a badge whose owner set a developer
+  key with `lua aotdev`, from that key's holder: "Develop and publish"). `app.aot` is machine code for the badge's
   CPU, and the sandbox then rests on the compiler that made it: the store's `wamrc`, from
   the module the store itself built and checked, with bounds checks on every memory
   access. So the badge runs an `app.aot` only when the store's installer wrote it (the

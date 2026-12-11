@@ -112,6 +112,21 @@ bool lw_aot_key_answer(int status, const char *body, uint32_t gen);
 // target, verifies under key (Ed25519, verify_strict). About 58 ms on a badge.
 bool lw_aot_sig_ok(const uint8_t key[32], const uint8_t sha[32], const uint8_t sig[64]);
 
+// Developer key. A second trusted Ed25519 key, set by `lua aotdev <hex>` on
+// the console (NVS "aotdev"/"key", kept when the server identity changes).
+// While it is set, an app.aot signed by it runs like the store's, and `lua
+// recv` accepts app.aot over USB (lua_cmd.c) for an app whose app.json names
+// it with a signature that verifies under either key. The checks at launch
+// are unchanged: signature, then the slot's bytes hashed. Whoever holds the
+// private key (tools/aot-sign.py keygen) can run native code on this badge:
+// `lua aotdev clear` removes the trust.
+bool lw_aot_dev_key(uint8_t key[32]);
+bool lw_aot_dev_key_save(const char *hex);
+bool lw_aot_dev_key_clear(void);
+// Which key vouches for an app.aot with this SHA-256 and signature.
+enum { LW_AOT_SIGNER_NONE, LW_AOT_SIGNER_STORE, LW_AOT_SIGNER_DEV };
+int lw_aot_sig_any(const uint8_t sha[32], const uint8_t sig[64]);
+
 // Whether an installed C app's app.aot may run now, checked in this order:
 // the manifest names this build's target with a signature (pkg->aot), the
 // badge can run native code, app.aot is on the card with the manifest's

@@ -8,6 +8,12 @@ site changes that came with them live in the parent repository.
 
 ## Unreleased
 
+- **Developer key for native C apps over USB** (`main/lua/lua_aot_trust.c`, `lua_cmd.c`, `tools/aot-sign.py`, `apps/install.py --aot`): a badge can trust a
+  second Ed25519 key, set with `lua aotdev <hex>` (NVS `aotdev/key`, separate from the store's cached key; `clear` removes it). While it is set,
+  an `app.aot` signed by it runs like the store's (same launch checks: signature, then the slot's bytes hashed) and `lua recv <id> app.aot` is
+  accepted, only for the file `app.json`'s `code.aot` names (target, SHA-256, size) with a signature that verifies. `lua rm <id> app.aot` is the
+  rollback to `app.wasm`. Without a developer key nothing changes: the console still never writes `app.aot`. The signature check was
+  checked on a host against `ed25519_verify`; the firmware changes were not built or run on a badge.
 - **Audio: a timeline note's own `attack` is applied** (`aud_voice.c`): the voice's attack ramp was timed when it started, with the patch's attack, before the item's
   parameters were set on it, so a note with `attack = 1000, decay = 1000, sustain = 0` played a 1 ms attack and a 1 s decay (half the bar it
   should span, as microstep's maximum attack/decay setting sounded). The ramp is re-timed when the attack parameter arrives on a voice that has not rendered yet.
