@@ -898,7 +898,7 @@ Every call of the Lua `audio` module has a typed wrapper, so a whole music app (
 banks, live notes, timelines, the tick clock, songs, per-channel mute and level) can be
 written in C without a raw id or a string key anywhere but a file name. Functions and
 fields marked *after 2.5.1* need a firmware newer than 2.5.1 (the `audio` features listed
-under "Unreleased" in `CHANGELOG.md`); on an older badge they return `BADGE_ERR`. A call
+under 2.6.0 in `CHANGELOG.md`); on an older badge they return `BADGE_ERR`. A call
 that the engine refuses, or a bad argument (a channel outside 0..15, an unknown parameter),
 returns `BADGE_ERR` with the reason in `badge_error()` (`"full"`, `"out of audio memory"`).
 No ABI change: these are `badge.h` functions over `sos_global("audio.*")`.
@@ -916,7 +916,7 @@ typedef struct { float ratio, depth; } audio_fm;                                
 typedef struct { const char *wave, *noise; float pw; int voices, legato;   // zero / NULL: the default
                  const audio_adsr *adsr; const audio_filter *filter; const audio_lfo *lfo;
                  float volume, pan, detune, portamento;
-                 int reserve, bits, echo; const audio_fm *fm; int balance; } audio_synth_opts;   // the last five: after 2.5.1 (balance: attack/decay balance -8..8)
+                 int reserve, bits, echo; const audio_fm *fm; int balance; float damping; } audio_synth_opts;   // the last six: after 2.5.1 (balance: attack/decay balance -8..8; damping: per-note low-pass 0..1, 0 off)
 typedef struct { const char *file; int root, key_lo, key_hi; const audio_adsr *adsr;
                  int loop_start, loop_end; } audio_sample;
 
@@ -930,7 +930,6 @@ int audio_bank_add(int bank, const audio_sample *s);
 int audio_assign(int channel, int synth_or_bank);            // channels 0..15
 int audio_program(int bank_msb, int program, int synth_or_bank);   // what a program change selects
 int audio_volume(float v);                                   // 0..1
-int audio_damping(float level);                              // output low-pass 0..1, 0 off: softens square and saw edges
 ```
 
 Names are enums with a function that gives the engine's string, so a typo is a compile error:

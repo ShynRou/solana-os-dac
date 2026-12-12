@@ -107,6 +107,9 @@ typedef struct {
     uint32_t fm_ratio, fm_dev;  // the last segment's (Q16), kept for the kill fade
     uint32_t harm;              // bass harmonics weight (Q16), kept for the kill fade
     int32_t tilt_prev;      // the tilt weight the last segment ended on, Q16
+    uint32_t damp_level;    // the damping level (Q16) damp_a was made for
+    int32_t damp_a;         // damping one-pole coefficient Q16, 0 = bypass
+    int32_t damp_y;         // damping filter state, Q8
     uint32_t serial;
     uint32_t age;           // samples since the note started (vibrato delay)
     uint32_t order;         // start order: oldest is stolen first
@@ -350,9 +353,6 @@ struct aud_engine {
     // Master
     uint32_t master, master_target; // Q16
     uint32_t lim_gain;              // Q16
-    uint32_t damp_level;            // Q16, as set
-    int32_t damp_a;                 // one-pole coefficient Q16, 0 = bypass
-    int32_t damp_y[2];              // filter state, Q8 like the master stage
     bool dither;
     bool pitch_comp_off;            // pitch loudness compensation (aud_pitch_gain_q16) is on unless set
     uint32_t dither_rng;

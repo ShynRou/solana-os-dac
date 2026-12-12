@@ -1443,6 +1443,7 @@ int main(int argc, char **argv)
     RUN(test_automute_i2c_errors);
     RUN(test_item_attack_is_applied);
     RUN(test_damping);
+    RUN(test_damping_per_channel);
     RUN(test_balance);
     RUN(test_split_note);
     golden(update);

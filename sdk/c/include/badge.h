@@ -1451,6 +1451,7 @@ typedef struct {
     int echo;                   // one repeat of every note, this many ticks later (0: off)
     const audio_fm *fm;
     int balance;                // attack/decay balance -8..8 (0: as set): attack + decay keeps its total, negative = sharper attack
+    float damping;              // low-pass on each note 0..1 (0: off, the default): softens square and saw edges
 } audio_synth_opts;
 
 // One sample of a bank: a mono WAV (PCM 8/16 bit or IMA ADPCM) bundled with the app.
@@ -1568,6 +1569,9 @@ static inline void badge__push_audio_synth(const audio_synth_opts *o)
     }
     if (o->balance) {
         badge__seti("balance", o->balance);
+    }
+    if (o->damping > 0) {
+        badge_set_num("damping", o->damping);
     }
     badge__push_audio_adsr("adsr", o->adsr);
     if (o->filter) {
@@ -1768,13 +1772,6 @@ static inline int audio_all_off(int kill) // release every voice (kill: a 2 ms f
     return badge__call_ok(1);
 }
 
-static inline int audio_damping(float level) // output low-pass 0..1 (0: off), softens square and saw edges; the app's, reset when it ends
-{
-    badge__fn("audio.damping");
-    sos_push_num(level);
-    return badge__call_ok(1);
-}
-
 static inline int audio_volume(float v) // the app's volume 0..1, under the Settings volume
 {
     badge__fn("audio.volume");
@@ -1943,6 +1940,7 @@ typedef enum {
     AUDIO_PARAM_BITS,
     AUDIO_PARAM_ECHO,
     AUDIO_PARAM_BALANCE,
+    AUDIO_PARAM_DAMPING,
     AUDIO_PARAM_COUNT
 } audio_param_t;
 
@@ -1952,7 +1950,8 @@ static inline const char *audio_param_name(audio_param_t p)
         "volume",       "pan",           "cutoff",         "resonance",  "attack",   "decay",
         "sustain",      "release",       "vibrato_rate",   "vibrato_depth", "vibrato_delay", "tremolo_depth",
         "pulse_width",  "detune",        "filter_env",     "portamento", "fm_ratio", "fm_depth",
-        "tilt",         "lfo_phase",     "bits",           "echo",       "balance"};
+        "tilt",         "lfo_phase",     "bits",           "echo",       "balance",
+        "damping"};
     return (unsigned)p < AUDIO_PARAM_COUNT ? names[p] : "";
 }
 
