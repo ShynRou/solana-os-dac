@@ -103,6 +103,8 @@ typedef enum {
     AUD_P_BALANCE,          // attack/decay balance -8..8 (whole steps, 0 = as set): moves the attack-decay
                             // midpoint, attack + decay stays the same. Negative: sharper attack, longer
                             // decay (-8: the attack is as short as it gets). Positive: the other way.
+    AUD_P_DAMPING,          // damping 0..1 (Q16, 0 = off, the default): a one-pole low-pass on the voice that
+                            // softens the edges of square and saw waves, see aud_damping_coef
     AUD_P_COUNT
 } aud_param_t;
 
@@ -295,11 +297,10 @@ void aud_set_trace(aud_engine_t *e, aud_trace_fn fn, void *ud);
 // [C] Master gain (Q16, smoothed), and whether TPDF dither is on.
 void aud_set_master(aud_engine_t *e, uint32_t gain_q16);
 void aud_set_dither(aud_engine_t *e, bool on);
-// [C] Output damping: a one-pole low-pass on the master output that softens the
-// edges of square and saw waves (and anything else fast). level Q16, 0 = off,
-// 65536 = darkest; exponential from 16 kHz (just above 0) down to 500 Hz, 65536
-// steps. Smooth: changes take effect at once without clicks.
-void aud_set_damping(aud_engine_t *e, uint32_t level_q16);
+// [C] Damping (AUD_P_DAMPING, a patch, channel or note parameter): the one-pole
+// low-pass coefficient (Q16, 1..65535; 0 = bypass) for a level (Q16, 0 = off,
+// 65536 = darkest), exponential from 16 kHz (just above 0) down to 500 Hz.
+int32_t aud_damping_coef(uint32_t level_q16, uint32_t rate);
 // [C] Pitch loudness compensation of synthesized voices (default on; samples are never touched).
 void aud_set_pitch_comp(aud_engine_t *e, bool on);
 // [C] Frames since the last sounding voice or pending event (0 while busy).

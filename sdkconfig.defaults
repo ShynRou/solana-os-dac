@@ -22,7 +22,7 @@ CONFIG_SOLANA_AOT_DEV_KEY="5b08b02df4f2b9134f5d648b51e314cc11978ecfe7d662c5d3447
 
 # App metadata shown in About / info
 CONFIG_APP_PROJECT_VER_FROM_CONFIG=y
-CONFIG_APP_PROJECT_VER="2.5.1"
+CONFIG_APP_PROJECT_VER="2.6.0"
 
 # Over-the-air updates (core/os_ota.c): a new build boots on trial and the
 # bootloader goes back to the previous slot unless it confirms itself. This

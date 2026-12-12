@@ -196,7 +196,7 @@ void on_start(void)
         T(audio_note_off(nh, 250)); T(audio_note_off_ch(0, 64, 0));
         T(audio_cc(0, 74, 90, 0)); T(audio_bend(0, 0.5f)); T(audio_param(0, "cutoff", 0.5f, 0));
         T(audio_note_param(nh, "resonance", 0.7f, 0)); T(audio_note_ramp(nh, "cutoff", 0.9f, 400));
-        T(audio_note_bend(nh, -1.5f)); T(audio_all_off(1)); T(audio_volume(0.8f)); T(audio_damping(0.25f));
+        T(audio_note_bend(nh, -1.5f)); T(audio_all_off(1)); T(audio_volume(0.8f));
         sg = audio_song_load("music/theme.mid");
         T(audio_song_play(sg, 1, 1.0f)); T(audio_song_pause(sg)); T(audio_song_stop(sg));
         T(audio_stop(0)); T(audio_stop(-1)); T(audio_transport(120, 960, 4));

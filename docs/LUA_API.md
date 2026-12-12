@@ -1120,7 +1120,6 @@ audio.pressure(0, 0.4)                 -- channel pressure 0..1
 audio.midi(0x90, 60, 100, 0)           -- a raw message: status, data 1, data 2, delay ms
 audio.all_off(kill)                    -- release every voice (kill: 2 ms fade)
 audio.volume(0.8)                      -- the app's volume 0..1, under the Settings volume
-audio.damping(0.4)                     -- output low-pass 0..1 (0 off): softens square and saw edges
 audio.program(bank_msb, program, handle)   -- what a song's program changes select
 audio.mute(0, true)                    -- a flag apart from the volume: the timeline keeps running
 audio.level(0, 0.8)                    -- channel level 0..1 (the gain is its square), smoothed over 5 ms
@@ -1173,8 +1172,8 @@ synth's value, the channel's (CC, RPN, NRPN, `audio.param`) and the note's
 smoothed across 2 ms. Parameter names: `volume` `pan` `cutoff` `resonance`
 `attack` `decay` `sustain` `release` `vibrato_rate` `vibrato_depth`
 `vibrato_delay` `tremolo_depth` `pulse_width` `detune` `filter_env`
-`portamento` `fm_ratio` `fm_depth` `tilt` `lfo_phase` `bits` `echo` `balance` (0..1 levels,
-ms for times, Hz, semitones, cents; the last seven are described below).
+`portamento` `fm_ratio` `fm_depth` `tilt` `lfo_phase` `bits` `echo` `balance` `damping` (0..1 levels,
+ms for times, Hz, semitones, cents; the last eight are described below).
 
 **Attack/decay balance.** `balance` is a whole number -8..8 (0: off, the
 attack and decay as set; a synth field `balance=`, a channel or note parameter,
@@ -1185,12 +1184,15 @@ is decay), positive the other way (+8: no decay). Each step is an eighth of
 the side being shortened. To drive a "total length, midpoint" control, set
 `attack = decay = total / 2` and vary `balance`.
 
-**Damping.** `audio.damping(level)` (0..1, 0 off, the app's, reset when it ends)
-puts a one-pole low-pass on the output that softens the edges of square and
-saw waves (a DAC and headphone chain overshoots on fast steps). The corner
-falls exponentially from 16 kHz (just above 0) to 500 Hz (1) in 1/65536 steps,
-so it can be dialed in finely; it applies to the whole mix and takes effect
-without clicks.
+**Damping.** `damping` is 0..1 (0: off, the default; 1/65536 steps): a one-pole
+low-pass on each note that softens the edges of square and saw waves (a DAC and
+headphone chain overshoots on fast steps). It is per synth, channel and note,
+like `cutoff`: a synth field `damping=`, a channel parameter
+(`audio.param(ch, "damping", 0.4)`), a note parameter, or NRPN 20 (1/1000 of
+full, 0..1000). The corner falls exponentially from 16 kHz (just above 0) to
+500 Hz (1), so it can be dialed in finely. At 0 the filter is bypassed exactly;
+changes take effect without clicks. There is no master damping: a voice that
+sounds a mix of channels needs it on each channel it should soften.
 
 **Waveform, FM, tilt filter, LFO, bit crusher.**
 
@@ -1265,7 +1267,7 @@ envelope %, 3 key tracking %, 4 vibrato rate (1/100 Hz), 5 LFO targets, 6
 sustain %, 7 filter on, 8 sample loop on, 9 sample fine tune (8192 + cents),
 10 noise (0 white, 1 pink, 2 brown, 3 metallic, 4 digital), 11 FM ratio (1/100),
 12 FM depth %, 13 tilt (8192 + %), 14 LFO phase (degrees), 15 bits, 16 echo (ticks),
-17 vibrato rate (1/10 Hz, up to 500 Hz), 18 attack/decay balance (8192 + steps);
+17 vibrato rate (1/10 Hz, up to 500 Hz), 18 attack/decay balance (8192 + steps), 20 damping (1/1000);
 `audio.nrpn` takes values to 16383. RPN 0 bend range, 1 fine and 2 coarse
 tuning.
 

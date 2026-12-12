@@ -6,7 +6,14 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
-## Unreleased
+## 2.6.0 (2026-12-12)
+
+Versions follow semantic versioning from here on: a new feature that keeps old apps working raises the minor number, a fix the patch number, a break the major number.
+
+- **Audio: damping is per synth, channel and note, not global** (`components/audio`, `main/lua/lua_audio.c`, `docs/LUA_API.md`, `docs/C_API.md`, `sdk/c/include/badge.h`; host tests only, not built or run on a badge):
+  the output low-pass added below (`audio.damping()` / `audio_damping()`, never released) is replaced by a parameter `damping` (0..1, default 0 = off, `AUD_P_DAMPING`,
+  `AUDIO_PARAM_DAMPING`): a synth field `damping=` (`audio_synth_opts.damping`), `audio.param(ch, "damping", x)`, a note parameter, NRPN 20 (0..1000). The filter is the same
+  one-pole low-pass (corner 16 kHz down to 500 Hz) but runs on each voice, so channels differ. `audio.damping` and `audio_damping` are gone; `aud_set_damping` became `aud_damping_coef`.
 
 - **Audio: Harmony FM mode, pulse width on every wave, FM at its lowest values** (`components/audio`, `docs/LUA_API.md`, `sdk/c/include/badge.h`; host tests only, not built or run on a badge):
   `fm = {mode = "harmony"}` (`audio_synth_t.fm_mode`, `AUD_FM_HARMONY`, NRPN 19) keeps the FM modulator but snaps `fm_ratio` to one of 16 harmonic intervals

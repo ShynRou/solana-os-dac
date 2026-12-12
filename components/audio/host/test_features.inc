@@ -1130,26 +1130,40 @@ static uint64_t edge_energy(size_t from)
     return s;
 }
 
+// One note of `wave` at damping `level` (a patch value), edges of the left channel.
 static uint64_t damped_edges(uint32_t level, int wave)
 {
     aud_patch_t p = base_patch(wave);
+    p.p[AUD_P_DAMPING] = (int32_t)level;
     h_init(32000, 1, 0);
-    aud_set_damping(H.e, level);
     aud_assign(H.e, 0, new_patch(&p));
     aud_note_on(H.e, 0, 69, 100, 0, NULL, 0);
     h_render_ms(300);
     return edge_energy(3200);
 }
 
+static int peak_after(size_t from)
+{
+    int pk = 0;
+    for (size_t i = from; i < H.frames; i++) pk = abs(pcm_l(i)) > pk ? abs(pcm_l(i)) : pk;
+    return pk;
+}
+
 TEST(test_damping)
 {
+    CHECK(aud_param_find("damping") == AUD_P_DAMPING && aud_param_clamp(AUD_P_DAMPING, 2 * 65536) == 65536 &&
+              aud_param_clamp(AUD_P_DAMPING, -5) == 0 && aud_param_from_q16(AUD_P_DAMPING, 32768) == 32768,
+          "damping range");
+    aud_patch_t d;
+    aud_patch_default(&d);
+    CHECK(d.p[AUD_P_DAMPING] == 0, "damping defaults to 0");
     for (int w = AUD_WAVE_PULSE; w <= AUD_WAVE_SAW; w++) {
         uint64_t off = damped_edges(0, w), lo = damped_edges(8000, w), mid = damped_edges(32768, w),
                  hi = damped_edges(65536, w);
         CHECK(off > lo && lo > mid && mid > hi, "wave %d: edges %llu %llu %llu %llu do not fall with the level", w,
               (unsigned long long)off, (unsigned long long)lo, (unsigned long long)mid, (unsigned long long)hi);
     }
-    // Off is bit-exact bypass, and steps of 1/65536 are all distinct and smooth (no jumps in the coefficient).
+    // Off is a bit-exact bypass: the same as a patch that never heard of damping.
     uint64_t a = damped_edges(0, AUD_WAVE_SAW);
     h_init(32000, 1, 0);
     aud_patch_t p = base_patch(AUD_WAVE_SAW);
@@ -1157,30 +1171,67 @@ TEST(test_damping)
     aud_note_on(H.e, 0, 69, 100, 0, NULL, 0);
     h_render_ms(300);
     CHECK(edge_energy(3200) == a, "damping 0 changes the sound");
+    // Steps of 1/65536 give coefficients in range that never rise with the level.
     int32_t prev = 0;
     for (uint32_t l = 1; l <= 65536; l += 4096) {
-        aud_set_damping(H.e, l);
-        CHECK(H.e->damp_a > 0 && H.e->damp_a < 65536 && (l == 1 || H.e->damp_a <= prev), "coefficient %d at %u", H.e->damp_a, l);
-        prev = H.e->damp_a;
+        int32_t c = aud_damping_coef(l, 32000);
+        CHECK(c > 0 && c < 65536 && (l == 1 || c <= prev), "coefficient %d at %u", c, l);
+        prev = c;
     }
-    aud_set_damping(H.e, 1000000);
-    CHECK(H.e->damp_level == 65536, "level is clamped");
+    CHECK(aud_damping_coef(0, 32000) == 0 && aud_damping_coef(1000000, 32000) == aud_damping_coef(65536, 32000), "ends");
     // A 500 Hz-ish corner at the top: a 4 kHz sine loses most of its level.
     aud_patch_t s = base_patch(AUD_WAVE_SINE);
     h_init(32000, 1, 0);
     aud_assign(H.e, 0, new_patch(&s));
     aud_note_on(H.e, 0, 107, 100, 0, NULL, 0);     // ~3.9 kHz
     h_render_ms(100);
-    int plain = 0;
-    for (size_t i = 1600; i < H.frames; i++) plain = abs(pcm_l(i)) > plain ? abs(pcm_l(i)) : plain;
+    int plain = peak_after(1600);
+    s.p[AUD_P_DAMPING] = 65536;
     h_init(32000, 1, 0);
-    aud_set_damping(H.e, 65536);
     aud_assign(H.e, 0, new_patch(&s));
     aud_note_on(H.e, 0, 107, 100, 0, NULL, 0);
     h_render_ms(100);
-    int dark = 0;
-    for (size_t i = 1600; i < H.frames; i++) dark = abs(pcm_l(i)) > dark ? abs(pcm_l(i)) : dark;
+    int dark = peak_after(1600);
     CHECK(dark * 4 < plain && plain > 1000, "full damping leaves %d of %d at 3.9 kHz", dark, plain);
+}
+
+TEST(test_damping_per_channel)
+{
+    // Channel 0 damped, channel 1 not, same patch: only channel 0 loses its high end.
+    aud_patch_t s = base_patch(AUD_WAVE_SINE);
+    for (int damp_ch = 0; damp_ch < 2; damp_ch++) {
+        h_init(32000, 1, 0);
+        int h = new_patch(&s);
+        aud_assign(H.e, 0, h);
+        aud_assign(H.e, 1, h);
+        CHECK(aud_param(H.e, damp_ch, AUD_P_DAMPING, 65536, 0), "channel param");
+        aud_note_on(H.e, damp_ch, 107, 100, 0, NULL, 0);
+        h_render_ms(100);
+        int dark = peak_after(1600);
+        h_init(32000, 1, 0);
+        h = new_patch(&s);
+        aud_assign(H.e, 0, h);
+        aud_assign(H.e, 1, h);
+        aud_param(H.e, damp_ch, AUD_P_DAMPING, 65536, 0);
+        aud_note_on(H.e, 1 - damp_ch, 107, 100, 0, NULL, 0);   // the other channel: no damping
+        h_render_ms(100);
+        int plain = peak_after(1600);
+        CHECK(dark * 4 < plain && plain > 1000, "channel %d: damped %d, other channel %d", damp_ch, dark, plain);
+    }
+    // NRPN 20 is 1/1000 of full, and a note parameter overrides the channel's.
+    h_init(32000, 1, 0);
+    aud_assign(H.e, 0, new_patch(&s));
+    aud_cc(H.e, 0, 99, 1, 0), aud_cc(H.e, 0, 98, 20, 0), aud_cc(H.e, 0, 6, 1000 >> 7, 0), aud_cc(H.e, 0, 38, 1000 & 127, 0);
+    aud_note_on(H.e, 0, 107, 100, 0, NULL, 0);
+    h_render_ms(100);
+    int by_nrpn = peak_after(1600);
+    h_init(32000, 1, 0);
+    s.p[AUD_P_DAMPING] = 65536;
+    aud_assign(H.e, 0, new_patch(&s));
+    aud_note_on(H.e, 0, 107, 100, 0, NULL, 0);
+    h_render_ms(100);
+    int by_patch = peak_after(1600);
+    CHECK(abs(by_nrpn - by_patch) * 20 <= by_patch + 1, "NRPN 20 at 1000: %d, patch at full: %d", by_nrpn, by_patch);
 }
 
 TEST(test_balance)

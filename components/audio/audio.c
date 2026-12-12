@@ -69,7 +69,6 @@ static TaskHandle_t s_task;
 static SemaphoreHandle_t s_done;
 static atomic_bool s_quit, s_asleep;
 static atomic_uint s_kick;                  // bumped by every call: work may be waiting
-static atomic_uint s_damp;                  // output damping Q16 (the app's)
 static atomic_uint s_gain;                  // master gain Q16 (Settings x app)
 static int16_t s_buf[BLOCK * 2];
 
@@ -192,7 +191,6 @@ static void mixer_task(void *arg)
         }
         unsigned k = atomic_load(&s_kick);
         aud_set_master(s_eng, atomic_load(&s_gain));
-        aud_set_damping(s_eng, atomic_load(&s_damp));
         int64_t t0 = esp_timer_get_time();
         aud_render(s_eng, s_buf, BLOCK);
         uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
@@ -259,7 +257,6 @@ static void stop_locked(void)
     s_used = false;
     s_tone_patch = 0;
     s_app_vol = 65536;
-    atomic_store(&s_damp, 0);
     update_gain();
 }
 
@@ -535,7 +532,7 @@ static void to_patch(const audio_synth_t *s, aud_patch_t *p)
         { AUD_P_PORTA, s->portamento }, { AUD_P_TILT, s->tilt }, { AUD_P_FM_RATIO, s->fm_ratio },
         { AUD_P_FM_DEPTH, s->fm_depth }, { AUD_P_LFO_PHASE, s->lfo_phase },
         { AUD_P_BITS, s->bits ? (float)s->bits : 16.0f }, { AUD_P_ECHO, (float)s->echo },
-        { AUD_P_BALANCE, (float)s->balance },
+        { AUD_P_BALANCE, (float)s->balance }, { AUD_P_DAMPING, s->damping },
     };
     for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); i++) {
         p->p[m[i].param] = aud_param_from_q16(m[i].param, q16(m[i].v));
@@ -898,16 +895,6 @@ int audio_volume(float v)
     float a = v < 0 ? 0 : v > 1 ? 1 : v;
     s_app_vol = (uint32_t)lrintf(a * 65536.0f);
     update_gain();
-    return AUD_OK;
-}
-
-int audio_damping(float level)
-{
-    if (!s_avail) {
-        return AUD_ERR_NODEV;
-    }
-    float a = level < 0 ? 0 : level > 1 ? 1 : level;
-    atomic_store(&s_damp, (uint32_t)lrintf(a * 65536.0f));
     return AUD_OK;
 }
 

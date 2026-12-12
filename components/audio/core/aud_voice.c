@@ -339,6 +339,9 @@ static bool voice_begin(aud_engine_t *e, aud_voice_t *v)
     }
     v->lp = v->bp = 0;
     v->tilt_prev = 0;
+    v->damp_level = 0;
+    v->damp_a = 0;
+    v->damp_y = 0;
     v->fm_phase = 0;
     v->fm_dev = 0;
     v->harm = 0;
@@ -1135,6 +1138,24 @@ void aud_voice_render(aud_engine_t *e, aud_voice_t *v, int n)
                 int32_t x = ((t[i] + half) >> sh) * (1 << sh);
                 t[i] = (int16_t)(x > 32767 ? 32767 : x);
             }
+        }
+        // Damping: a one-pole low-pass (state in Q8), per voice. At 0 it is
+        // bypassed bit-exactly and the state follows the signal, so turning it
+        // up mid-note starts from the current sample, not from a jump.
+        uint32_t damp = (uint32_t)aud_eff(e, v, AUD_P_DAMPING);
+        if (damp != v->damp_level) {
+            v->damp_level = damp;
+            v->damp_a = aud_damping_coef(damp, e->rate);
+        }
+        if (v->damp_a) {
+            int32_t da = v->damp_a, dy = v->damp_y;
+            for (int i = 0; i < n; i++) {
+                dy += (int32_t)(((int64_t)(t[i] * 256 - dy) * da) >> 16);
+                t[i] = (int16_t)(dy >> 8);
+            }
+            v->damp_y = dy;
+        } else if (n > 0) {
+            v->damp_y = t[n - 1] * 256;
         }
         // Tremolo, per sample: 0 at the LFO's lowest, `trem` at its highest
         if (trem > 0) {

@@ -237,6 +237,7 @@ static void read_synth(lua_State *L, int t, audio_synth_t *s)
     s->bits = (int)fnum(L, t, "bits", 16);
     s->echo = (int)fnum(L, t, "echo", 0);
     s->balance = (int)fnum(L, t, "balance", 0);
+    s->damping = fnum(L, t, "damping", 0);
     s->reserve = (int)fnum(L, t, "reserve", 0);
     s->volume = fnum(L, t, "volume", s->volume);
     s->pan = fnum(L, t, "pan", 0);
@@ -426,12 +427,6 @@ static int l_assign(lua_State *L)
     LIVE();
     int ch = check_ch(L, 1);
     return push_rc(L, audio_assign(ch, (int)luaL_optinteger(L, 2, 0)));
-}
-
-static int l_damping(lua_State *L)
-{
-    LIVE();
-    return push_rc(L, audio_damping((float)luaL_checknumber(L, 1)));
 }
 
 static int l_volume(lua_State *L)
@@ -1117,7 +1112,7 @@ void lh_open_audio(lua_State *L)
     static const luaL_Reg fns[] = {
         {"available", l_available}, {"init", l_init}, {"reset", l_reset}, {"synth", l_synth}, {"synth_set", l_synth_set},
         {"bank", l_bank}, {"bank_add", l_bank_add}, {"program", l_program}, {"assign", l_assign},
-        {"volume", l_volume}, {"damping", l_damping}, {"note_on", l_note_on}, {"note_off", l_note_off}, {"chord", l_chord}, {"cc", l_cc},
+        {"volume", l_volume}, {"note_on", l_note_on}, {"note_off", l_note_off}, {"chord", l_chord}, {"cc", l_cc},
         {"bend", l_bend}, {"pressure", l_pressure}, {"midi", l_midi}, {"all_off", l_all_off},
         {"param", l_param}, {"note_param", l_note_param}, {"note_ramp", l_note_ramp},
         {"note_bend", l_note_bend}, {"note_pressure", l_note_pressure}, {"nrpn", l_nrpn}, {"rpn", l_rpn},
