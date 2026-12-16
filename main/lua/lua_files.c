@@ -373,6 +373,53 @@ static int l_list(lua_State *L)
     return 1;
 }
 
+// ---------------------------------------------------------------------------
+// Recordings (audio.record_start, lua_audio.c). The mixer's own writer task
+// makes the file, not files.write, so a recording is not one of the 32 saves
+// of 1 MB: it lives in the app's folder next to save/, as rec/<name>, and the
+// card's free space (and the recording's own limit) is its only cap. The app
+// can't read or remove it through files: the owner copies it off the card.
+
+bool lh_files_rec_path(lh_t *s, const char *name, size_t len, char *out, size_t n)
+{
+    if (lh_files_kind(name, len) != 1) {
+        return false;
+    }
+    char rel[24 + LUA_PKG_ID_MAX + 8 + LH_FILES_NAME_MAX];
+    snprintf(rel, sizeof(rel), "files/%s/rec/%.*s", s->pkg.id, (int)len, name);
+    os_data_path(out, n, rel);
+    return true;
+}
+
+int lh_files_rec_replace(lh_t *s, const char *name, const char *prefix)
+{
+    char rel[24 + LUA_PKG_ID_MAX + 8];
+    snprintf(rel, sizeof(rel), "files/%s/rec/x", s->pkg.id);
+    os_data_mkdirs(rel);
+    char dir[200];
+    snprintf(rel, sizeof(rel), "files/%s/rec", s->pkg.id);
+    os_data_path(dir, sizeof(dir), rel);
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int removed = 0;
+    size_t plen = prefix ? strlen(prefix) : 0;
+    while (d && (e = readdir(d))) {
+        if (e->d_name[0] == '.' || !(strcmp(e->d_name, name) == 0 || (plen && strncmp(e->d_name, prefix, plen) == 0))) {
+            continue;
+        }
+        char file[200 + 256];
+        struct stat st;
+        snprintf(file, sizeof(file), "%s/%s", dir, e->d_name);
+        if (stat(file, &st) == 0 && S_ISREG(st.st_mode) && unlink(file) == 0) {
+            removed++;
+        }
+    }
+    if (d) {
+        closedir(d);
+    }
+    return removed;
+}
+
 void lh_open_files(lua_State *L)
 {
     static const luaL_Reg fns[] = {

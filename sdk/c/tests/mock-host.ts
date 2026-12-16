@@ -293,6 +293,9 @@ const api: Record<string, V> = {
       stop: (x) => (want(x, 'o t?', 'song:stop'), rec('song:stop', x.slice(1)), [i(0)]),
     })];
   }),
+  'audio.record_start': fn((a) => (want(a, 's t?', 'audio.record_start'), rec('audio.record_start', a), [b(true)])),
+  'audio.record_status': fn(() => [tbl({ active: true, channels: 1, rate: 32000, bytes: 64000, ms: 1000, dropped_blocks: 2, stalls: 3, stall_ms: 40, ring_used: 25, card_used: 81 })]),
+  'audio.record_stop': fn(() => [tbl({ active: false, reason: 'card_full', channels: 1, rate: 32000, bytes: 128000, ms: 2000, dropped_blocks: 0, stalls: 0, stall_ms: 0, ring_used: 0, card_used: 91 })]),
   'audio.stats': fn(() => [tbl({ cpu: 3.25, peak_cpu: 4.5, underruns: 0, dropped_events: 0, voices_active: 2, pool_used: 102400, pool_free: 946176, rate: 32000, channels: 2, stale: 0, ignored: 0, latency: 1536, running: true, dac_awake: true, ramps_dropped: 1, tl_rejected: 2, tl_late: 3, tl_free: 1000, timeline_free: 1000, timeline_size: 1024, voices_stolen: 4, echo_dropped: 5, clipped: 6, transport_running: true })]),
   'timer.after': fn((a) => (want(a, 'i f', 'timer.after'), later(a[1], [], 'timer.after'), [i(++timerId)])),
   'timer.every': fn((a) => (want(a, 'i f', 'timer.every'), later(a[1], [], 'timer.every'), later(a[1], [], 'timer.every'), [i(++timerId)])),

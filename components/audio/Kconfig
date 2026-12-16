@@ -87,6 +87,32 @@ config SOLANA_AUDIO_TASK_PRIO
         Above LVGL and the OS task (4), the buttons (5) and Lua (2); below
         Wi-Fi (23).
 
+config SOLANA_AUDIO_REC_RING_KB
+    int "Recording ring (KB, in PSRAM)"
+    default 256
+    range 32 2048
+    help
+        Rendered blocks wait here for the writer task while a recording runs
+        (audio.record_start). 256 KB are 2 s of 32 kHz stereo (4 s mono): the
+        longest write stall of the card a recording rides out. Allocated when
+        a recording starts and freed when it ends; a shorter ring is taken
+        when PSRAM is short, never under 32 KB.
+
+config SOLANA_AUDIO_REC_CHUNK_KB
+    int "Recording write size (KB, internal RAM)"
+    default 8
+    range 4 16
+    help
+        The writer task copies this much of the ring into one buffer in
+        internal RAM and writes it to the card in one call.
+
+config SOLANA_AUDIO_REC_TASK_PRIO
+    int "Recording writer task priority"
+    default 3
+    help
+        Above Lua (2), below the OS task and LVGL (4), the buttons (5) and
+        the mixer (6): the card is never written before the sound is mixed.
+
 endif
 
 endmenu

@@ -15,7 +15,7 @@ before.
 
 | Path | What |
 | --- | --- |
-| `core/` | The portable engine: no ESP-IDF, FreeRTOS or floating point. The badge, the emulator and the host tests compile these files unchanged. `aud.h` is its API. |
+| `core/` | The portable engine (and the recording ring, `aud_rec.c`): no ESP-IDF, FreeRTOS or floating point. The badge, the emulator and the host tests compile these files unchanged. `aud.h` is its API. |
 | `audio.c`, `include/audio.h` | The service: lazy start, the mixer task, memory, Settings (volume, mute, test tone), the C API apps and the OS call. |
 | `include/audio_port.h` | The output device under the service. |
 | `port/audio_port_esp.c`, `port/dac_tlv320.c` | The badge's output: I2S0 and the DAC over the shared I2C bus. |
@@ -83,6 +83,24 @@ audio.note_on ... -> producer rings -> aud_render(256 frames) -> int16 -> 6 x 25
   (the headphone driver ramps up over about 150 ms).
 - **CPU.** `audio.stats().cpu` is render time over block time, smoothed;
   `peak_cpu` is the worst block.
+
+## Recording
+
+`audio_record_start(path, opts)`, `audio_record_stop(&status)` and `audio_record_status(&status)` (`include/audio.h`; Lua `audio.record_*`, which puts the file in the app's `rec/` folder): the mixer's output to a 16 bit PCM WAV on the card.
+
+```
+mixer task (prio 6)                              writer task "audio_rec" (prio 3)
+aud_render -> s_buf --tap--> ring (PSRAM, 256 KB) --8 KB chunks--> fwrite --> FAT on the SD card
+              (block copy; mono = (L+R)/2)         core/aud_rec.c    header patched every 4 s, card checked every 1 s
+```
+
+- **The ring** (`core/aud_rec.c`, portable, host-tested) holds whole 256-frame blocks; one producer (the mixer) and one consumer (the writer), two atomic counters, nothing waits inside it. It is allocated when a recording starts (`CONFIG_SOLANA_AUDIO_REC_RING_KB`, 256 KB = 2 s of 32 kHz stereo; fewer when PSRAM is short, never under the 512 KB reserve) and freed when it ends. The writer's chunk buffer (`CONFIG_SOLANA_AUDIO_REC_CHUNK_KB`, 8 KB) is internal RAM; the task stack is 6 KB.
+- **Overflow policy** (`priority`): `AUD_REC_PRIO_RECORDING` (default) makes the mixer wait for room (a tick at a time, woken by the writer), so the file stays whole and the sound stutters while the card stalls; after `AUDIO_REC_STALL_MS` (1 s) the recording ends and playback resumes. `AUD_REC_PRIO_PLAYBACK` never waits: a block with no room is a *gap* the writer expands to silence in its place, so the file keeps the time of the music.
+- **File.** 44 byte header first (sizes 0), patched with the real sizes every 4 s (`fsync`) and at the end, so a crash keeps everything up to the last patch. Stops at 2 GB (`AUD_REC_STOP_SIZE`).
+- **Card limit.** The writer asks `bsp_sd_get_info` once a second; at `limit_pct` (90) it ends the recording (`AUD_REC_STOP_CARD_FULL`), and a start refuses a card that is already there (`AUD_ERR_CARDFULL`). The ring is then still drained to the file.
+- **Ending** is a handshake so nothing is freed under a running task: whoever ends it sets the reason and `s_rec_req`; the mixer closes the ring at its next block; the writer drains, patches the header, closes the file and ends itself; then `rec_teardown_locked` (under `s_lock`: stop, status after an auto-stop, `audio_release`) frees the ring. A writer stuck on a dead card for 10 s is abandoned with its memory rather than freed under it.
+- The DAC does not sleep while recording. The recording is the output after the master volume and mute.
+- Not measured on a badge: the SD card's sustained write speed (the `sd test` console command prints it; 128 KB/s is needed for stereo), and how much a 8 KB write holds off the LCD, which shares the SPI bus.
 
 ## Noise and voices
 
@@ -214,11 +232,14 @@ MCLK not connected. Headphones only (the speaker needs 5 V).
   level, transport freeze, patch switch) with the stats on screen and every 5 s on the console.
 - `docs/examples/audio-drumpad`, `docs/examples/audio-song`: examples.
 
+- `make -C components/audio/host rectest` (and `rectest-tsan`): the recording service end to end on the host with real threads (`rec/fake_rt.c` is a pthread stand-in for FreeRTOS, a fake output port that keeps what it plays, a fake card, and an `fwrite` that can be slowed or failed): the file equals what was played, mono, both priorities with a slow card, the 90 % stop, a failed write, a stalled card, the app ending mid-recording, the header patched mid-recording, short PSRAM. 63 checks, clean under ASan, UBSan and ThreadSanitizer. `make test` has the ring and header tests (`test_rec_*`).
+
 ## Still to check on a badge
 
 Everything here builds for the badge and runs in the emulator; these need the
 hardware:
 
+- Recording: the card's sustained write speed (`sd test`), a 10 minute recording while Wi-Fi and the display are busy (stalls, `dropped_blocks`, underruns), the stop at 90 % on the fitted 120 MB card, pulling the card mid-recording, and the UI stutter an 8 KB write causes on the shared SPI bus.
 - Phase 0: the wiring above, a cold boot and a reset with the DAC fitted
   (GPIO 2 and 26 are strapping pins), the bus scan at 0x18.
 - The DAC set-up: PLL lock at each rate (Adafruit saw hiss at 22.05 kHz from a
