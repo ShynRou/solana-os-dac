@@ -1,6 +1,7 @@
 # Host tests for the audio core (no ESP-IDF needed).
 #   make test            build and run the tests
 #   make golden          re-record golden.txt after an intended change
+#   make loudness        full-volume level tests (-5 dBFS target), see test_loudness.c
 #   make bench           cost per voice and memory figures, built without the sanitizers
 #   make render          the event-script renderer: build/render <script> <out.wav>
 #   make fixtures        regenerate fixtures/ with ffmpeg
@@ -24,6 +25,17 @@ build/bench: test_audio.c harness.c $(CORE) $(HDRS) | build
 
 bench: build/bench
 	./build/bench | grep -E "^(cpu|ram):"
+
+build/loudness: test_loudness.c harness.c $(CORE) $(HDRS) | build
+	$(CC) $(CFLAGS) $(SAN) -o $@ test_loudness.c harness.c $(CORE) -lm -lpthread
+
+# Loudness: a full-volume note must sit near -5 dBFS. Known failures are reported but do not fail the build
+# until the engine is retuned (docs/audio-loudness-analysis.md); loudness-strict makes them fail.
+loudness: build/loudness
+	./build/loudness
+
+loudness-strict: build/loudness
+	./build/loudness --strict
 
 build/render: render.c harness.c $(CORE) $(HDRS) | build
 	$(CC) $(CFLAGS) -o $@ render.c harness.c $(CORE) -lm
@@ -61,4 +73,4 @@ rectest: build/rec_test
 rectest-tsan: build/rec_test_tsan
 	./build/rec_test_tsan
 
-.PHONY: all test golden render fixtures clean bench rectest rectest-tsan
+.PHONY: loudness loudness-strict all test golden render fixtures clean bench rectest rectest-tsan
