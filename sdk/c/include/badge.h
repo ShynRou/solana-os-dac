@@ -1906,6 +1906,118 @@ static inline int audio_stats(audio_stats_t *s)
 }
 
 // ----------------------------------------------------------------------------
+// audio recording (needs the "audio" and "files" permissions; docs/LUA_API.md "Recording")
+// ----------------------------------------------------------------------------
+// What the mixer renders, to a 16 bit WAV in the app's rec/ folder on the microSD card.
+// Only the app on the screen records (not its service). audio_record_start() replaces a
+// file of the same name; opts->replace also deletes every file there starting with it.
+
+typedef enum { AUDIO_REC_PRIO_RECORDING = 0, AUDIO_REC_PRIO_PLAYBACK = 1 } audio_record_priority;
+// Why a recording ended (audio_record_status_t.reason).
+typedef enum {
+    AUDIO_REC_NONE = 0, AUDIO_REC_USER, AUDIO_REC_CARD_FULL, AUDIO_REC_IO_ERROR, AUDIO_REC_STALLED, AUDIO_REC_SIZE
+} audio_record_reason;
+
+typedef struct {
+    int channels;                     // 1 mono, 2 stereo, 0: as the engine renders
+    audio_record_priority priority;   // when the writer can't keep up: RECORDING keeps the file whole (the sound may stutter), PLAYBACK keeps the sound smooth (the file gets silence for the lost blocks)
+    int limit_pct;                    // stop when the card is this full, 1..100; 0: 90
+    int ring_kb;                      // 0: the firmware's default
+    const char *replace;              // NULL: only a file called name is replaced
+} audio_record_opts;
+
+typedef struct {
+    int active;                       // recording now
+    audio_record_reason reason;       // why the last recording ended (AUDIO_REC_NONE while active)
+    int32_t channels, rate;
+    int32_t bytes, ms;                // written to the card so far, and as time
+    int32_t dropped_blocks;           // 256-frame blocks left out of the file (PLAYBACK priority)
+    int32_t stalls, stall_ms;         // times the sound waited for the card, and for how long (RECORDING priority)
+    int32_t ring_used, card_used;     // percent
+} audio_record_status_t;
+
+static inline int audio_record_start(const char *name, const audio_record_opts *o)
+{
+    badge__fn("audio.record_start");
+    sos_push_cstr(name);
+    if (o) {
+        sos_new_table();
+        if (o->channels) {
+            badge__seti("channels", o->channels);
+        }
+        badge__sets("priority", o->priority == AUDIO_REC_PRIO_PLAYBACK ? "playback" : "recording");
+        if (o->limit_pct) {
+            badge__seti("limit", o->limit_pct);
+        }
+        if (o->ring_kb) {
+            badge__seti("ring_kb", o->ring_kb);
+        }
+        if (o->replace && o->replace[0]) {
+            badge__sets("replace", o->replace);
+        }
+        return badge__call_ok(2);
+    }
+    return badge__call_ok(1);
+}
+
+static inline void badge__read_record_status(badge_val t, audio_record_status_t *s)
+{
+    char why[16] = "";
+    badge_field_str(t, "reason", why, sizeof why);
+    s->active = badge_field_bool(t, "active");
+    s->reason = !strcmp(why, "user") ? AUDIO_REC_USER : !strcmp(why, "card_full") ? AUDIO_REC_CARD_FULL
+              : !strcmp(why, "io_error") ? AUDIO_REC_IO_ERROR : !strcmp(why, "stalled") ? AUDIO_REC_STALLED
+              : !strcmp(why, "size") ? AUDIO_REC_SIZE : AUDIO_REC_NONE;
+    s->channels = badge_field_int(t, "channels", 0);
+    s->rate = badge_field_int(t, "rate", 0);
+    s->bytes = badge_field_int(t, "bytes", 0);
+    s->ms = badge_field_int(t, "ms", 0);
+    s->dropped_blocks = badge_field_int(t, "dropped_blocks", 0);
+    s->stalls = badge_field_int(t, "stalls", 0);
+    s->stall_ms = badge_field_int(t, "stall_ms", 0);
+    s->ring_used = badge_field_int(t, "ring_used", 0);
+    s->card_used = badge_field_int(t, "card_used", 0);
+}
+
+// Ends the recording and closes the file; out (may be NULL) gets the final figures. Also after a
+// recording that ended by itself: it frees what that one still held. BADGE_ERR: there was none.
+static inline int audio_record_stop(audio_record_status_t *out)
+{
+    badge__fn("audio.record_stop");
+    if (badge__call(0, 2)) {
+        return BADGE_ERR;
+    }
+    if (sos_type(-2) != SOS_TABLE) {
+        if (sos_type(-1) == SOS_STR) {
+            sos_to_str(-1, badge__err, sizeof badge__err);
+        }
+        sos_pop(2);
+        return BADGE_ERR;
+    }
+    sos_pop(1);
+    if (out) {
+        badge_val t = {sos_top()};
+        badge__read_record_status(t, out);
+    }
+    sos_pop(1);
+    return 0;
+}
+
+// Poll it (a few times a second) while recording: active turns 0 when the recording ended by
+// itself, and reason says why (AUDIO_REC_CARD_FULL: the card reached the limit).
+static inline int audio_record_status(audio_record_status_t *out)
+{
+    badge__fn("audio.record_status");
+    if (badge__call(0, 1)) {
+        return BADGE_ERR;
+    }
+    badge_val t = {sos_top()};
+    badge__read_record_status(t, out);
+    sos_pop(1);
+    return 0;
+}
+
+// ----------------------------------------------------------------------------
 // audio: the rest of the module. Everything below wraps the Lua call of the same
 // name (docs/LUA_API.md "audio" has the behaviour and limits). The functions marked
 // "after 2.5.1" need a firmware newer than 2.5.1 (the audio engine features of the

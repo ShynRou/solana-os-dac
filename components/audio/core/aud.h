@@ -73,6 +73,8 @@ enum {
     AUD_ERR_STEREO = -5,    // a stereo WAV
     AUD_ERR_STATE = -6,     // not now (e.g. no song loaded)
     AUD_ERR_NODEV = -7,     // no DAC (audio.c)
+    AUD_ERR_IO = -8,        // the file or the card (recording)
+    AUD_ERR_CARDFULL = -9,  // the card is already as full as the recording limit
 };
 
 // Parameters, shared by the patch, channel and note layers (FR-24). Units:

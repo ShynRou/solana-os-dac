@@ -6,6 +6,15 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.7.0 (2026-12-16)
+
+- **Audio: record the output to a WAV file** (`components/audio`, `main/lua/lua_audio.c`, `main/lua/lua_files.c`, `docs/LUA_API.md`, `docs/C_API.md`, `sdk/c/include/badge.h`; host tests only, not built or run on a badge):
+  `audio.record_start(name, {channels, priority, limit, ring_kb, replace})`, `audio.record_stop()`, `audio.record_status()` (C: `audio_record_start/stop/status`; permissions `audio` and `files`).
+  The mixer task copies every rendered block into a PSRAM ring (`core/aud_rec.c`); a lower priority task writes it in 8 KB chunks to `rec/<name>` in the app's card folder as a 16 bit PCM WAV
+  (header patched every 4 s and at the end, so a crash keeps what was written). `priority` chooses what gives when the card is slow: `"recording"` (default) keeps the file whole and lets the sound stutter,
+  `"playback"` keeps the sound smooth and leaves silence in the file for the blocks that did not fit. It stops by itself when the card is `limit` % full (default 90), a write fails or the file reaches 2 GB;
+  the status says why. New Kconfig options `SOLANA_AUDIO_REC_RING_KB`, `_REC_CHUNK_KB`, `_REC_TASK_PRIO`. `make -C components/audio/host rectest` runs the service on the host with real threads and a fake card.
+
 ## 2.6.0 (2026-12-12)
 
 Versions follow semantic versioning from here on: a new feature that keeps old apps working raises the minor number, a fix the patch number, a break the major number.

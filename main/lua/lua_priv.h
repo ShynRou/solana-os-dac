@@ -450,6 +450,10 @@ void lh_open_files(lua_State *L);
 void lh_files_close(lh_t *s);                           // files' cached file, when the app stops
 void lh_files_prepare(lh_t *s);                         // at launch: the folder, for an app with "files"
 int lh_files_kind(const char *p, size_t len);           // 0 not a name, 1 the owner's file, 2 a save
+// Recordings (audio.record_start): plain files in the app's rec/ folder. The card path of one (false: not a name).
+bool lh_files_rec_path(lh_t *s, const char *name, size_t len, char *out, size_t n);
+// Makes rec/ and removes the file `name` and every file whose name starts with `prefix` (NULL: none). The count removed.
+int lh_files_rec_replace(lh_t *s, const char *name, const char *prefix);
 // A C app's read (sos_file_read): up to len bytes of name from off into dst;
 // the bytes read (0 at the end), or -1 and *err. Adds the host steps it cost to *steps.
 long lh_files_read_into(lh_t *s, const char *name, size_t nlen, uint32_t off, void *dst, uint32_t len,

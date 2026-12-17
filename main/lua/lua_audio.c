@@ -31,6 +31,8 @@ static const char *err_text(int rc)
     case AUD_ERR_STEREO: return "stereo WAV: convert it to mono";
     case AUD_ERR_STATE: return "not now";
     case AUD_ERR_NODEV: return "no DAC";
+    case AUD_ERR_IO: return "no microSD card, or it can't be written";
+    case AUD_ERR_CARDFULL: return "the microSD card is full";
     default: return "error";
     }
 }
@@ -1043,6 +1045,124 @@ static int l_configure(lua_State *L)
 }
 
 // ---------------------------------------------------------------------------
+// Recording
+
+static const char *reason_name(int reason)
+{
+    switch (reason) {
+    case AUD_REC_STOP_USER: return "user";
+    case AUD_REC_STOP_CARD_FULL: return "card_full";
+    case AUD_REC_STOP_IO_ERROR: return "io_error";
+    case AUD_REC_STOP_STALLED: return "stalled";
+    case AUD_REC_STOP_SIZE: return "size";
+    default: return NULL;
+    }
+}
+
+static int push_rec_status(lua_State *L, const audio_record_status_t *st)
+{
+    lua_createtable(L, 0, 14);
+#define SETI(k, v) (lua_pushinteger(L, (lua_Integer)(v)), lua_setfield(L, -2, k))
+    lua_pushboolean(L, st->active);
+    lua_setfield(L, -2, "active");
+    const char *why = reason_name(st->reason);
+    if (why) {
+        lua_pushstring(L, why);
+        lua_setfield(L, -2, "reason");
+    }
+    SETI("channels", st->channels);
+    SETI("rate", st->rate);
+    SETI("bytes", st->bytes);
+    SETI("ms", st->ms);
+    SETI("dropped_blocks", st->dropped_blocks);
+    SETI("stalls", st->stalls);
+    SETI("stall_ms", st->stall_ms);
+    SETI("ring_used", st->ring_used_pct);
+    SETI("card_used", st->card_used_pct);
+#undef SETI
+    return 1;
+}
+
+// audio.record_start(name, {channels=1|2, priority="recording"|"playback", limit=90, ring_kb=, replace=prefix})
+//   -> true, or nil and why. name: a file in the app's rec/ folder on the card (needs "files" as well as
+//   "audio"). Any file there called name, or starting with replace, is deleted first.
+static int l_record_start(lua_State *L)
+{
+    LIVE();
+    lh_need_perm(L, LUA_PERM_FILES, "files");
+    lh_t *s = lh_get(L);
+    size_t nlen;
+    const char *name = luaL_checklstring(L, 1, &nlen);
+    char path[200];
+    luaL_argcheck(L, strlen(name) == nlen && lh_files_rec_path(s, name, nlen, path, sizeof(path)), 1,
+                  "a file name (no folders, no '/')");
+    audio_record_opts_t o = { 0 };
+    const char *replace = NULL;
+    if (lua_istable(L, 2)) {
+        o.channels = (int)fnum(L, 2, "channels", 0);
+        luaL_argcheck(L, o.channels >= 0 && o.channels <= 2, 2, "channels is 1 or 2");
+        o.limit_pct = (int)fnum(L, 2, "limit", 0);
+        luaL_argcheck(L, o.limit_pct >= 0 && o.limit_pct <= 100, 2, "limit is a percent of the card, 1 to 100");
+        o.ring_kb = (int)fnum(L, 2, "ring_kb", 0);
+        lua_getfield(L, 2, "priority");
+        if (!lua_isnil(L, -1)) {
+            const char *p = luaL_checkstring(L, -1);
+            if (!strcmp(p, "playback")) {
+                o.priority = AUDIO_REC_PRIO_PLAYBACK;
+            } else if (strcmp(p, "recording")) {
+                luaL_argerror(L, 2, "priority is \"recording\" or \"playback\"");
+            }
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, 2, "replace");
+        if (!lua_isnil(L, -1)) {
+            size_t rlen;
+            replace = luaL_checklstring(L, -1, &rlen);
+            luaL_argcheck(L, strlen(replace) == rlen && lh_files_kind(replace, rlen) == 1, 2, "replace is the start of a file name");
+        }
+        lua_pop(L, 1);
+    }
+    if (s->svc) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "only the app on the screen records");
+        return 2;
+    }
+    lh_charge_steps(L, 2 * LH_FS_OPEN_STEPS);
+    // The old recording goes first (its space is free for the new one). Not while one is running: that file is open.
+    audio_record_status_t cur;
+    audio_record_status(&cur);
+    if (cur.active) {
+        return fail(L, AUD_ERR_STATE, "recording");
+    }
+    lh_files_rec_replace(s, name, replace);
+    return push_rc(L, audio_record_start(path, &o));
+}
+
+// audio.record_stop() -> the final status (the file is closed), or nil and why
+static int l_record_stop(lua_State *L)
+{
+    LIVE();
+    audio_record_status_t st;
+    int rc = audio_record_stop(&st);
+    if (rc < 0) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "not recording");
+        return 2;
+    }
+    return push_rec_status(L, &st);
+}
+
+// audio.record_status() -> {active, reason, channels, rate, bytes, ms, dropped_blocks, stalls, stall_ms, ring_used, card_used}
+//   reason (when not active): "user", "card_full", "io_error", "stalled" or "size"
+static int l_record_status(lua_State *L)
+{
+    LIVE();
+    audio_record_status_t st;
+    audio_record_status(&st);
+    return push_rec_status(L, &st);
+}
+
+// ---------------------------------------------------------------------------
 // Stats
 
 static int stats_tostring(lua_State *L)
@@ -1120,6 +1240,7 @@ void lh_open_audio(lua_State *L)
         {"transport", l_transport}, {"transport_stop", l_transport_stop}, {"grid", l_grid},
         {"clock", l_clock}, {"heard", l_heard}, {"insert", l_insert}, {"update", l_update},
         {"delete", l_delete}, {"stop", l_stop}, {"mute", l_mute}, {"level", l_level}, {"configure", l_configure},
+        {"record_start", l_record_start}, {"record_stop", l_record_stop}, {"record_status", l_record_status},
         {"stats", l_stats}, {NULL, NULL}};
     luaL_newmetatable(L, SONG_META);
     luaL_newlib(L, song_methods);

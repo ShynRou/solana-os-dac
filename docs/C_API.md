@@ -1084,6 +1084,23 @@ typedef struct { float cpu, peak_cpu; int32_t underruns, dropped_events, voices_
 int audio_stats(audio_stats_t *s);
 ```
 
+**Recording** (permissions `audio` and `files`, Solana OS 2.7.0; [Lua](LUA_API.md#audio-permission-audio-solana-os-220) has the behaviour)
+
+```c
+typedef enum { AUDIO_REC_PRIO_RECORDING, AUDIO_REC_PRIO_PLAYBACK } audio_record_priority;
+typedef enum { AUDIO_REC_NONE, AUDIO_REC_USER, AUDIO_REC_CARD_FULL, AUDIO_REC_IO_ERROR,
+               AUDIO_REC_STALLED, AUDIO_REC_SIZE } audio_record_reason;
+typedef struct { int channels;                    // 1, 2; 0: as the engine renders
+                 audio_record_priority priority;  // a slow card: keep the file whole, or keep the sound smooth
+                 int limit_pct, ring_kb;          // 0: 90 %, the firmware's ring
+                 const char *replace; } audio_record_opts;  // also delete files in rec/ that start with this
+typedef struct { int active; audio_record_reason reason; int32_t channels, rate, bytes, ms, dropped_blocks,
+                 stalls, stall_ms, ring_used, card_used; } audio_record_status_t;
+int audio_record_start(const char *name, const audio_record_opts *o);  // 0, or BADGE_ERR with the reason
+int audio_record_status(audio_record_status_t *out);                   // poll while recording
+int audio_record_stop(audio_record_status_t *out);                     // closes the file; out may be NULL
+```
+
 The Lua page has the behaviour, limits and parameter ranges. Complete apps: a test bench in
 C and in Lua (`apps/audio-test-c`, `apps/audio-test-lua`), and `sdk/c/examples/groove`, a
 pattern player that keeps two bars queued on three timelines with `audio_insert`, changes

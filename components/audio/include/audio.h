@@ -18,6 +18,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "aud.h"
+#include "aud_rec.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -156,6 +157,68 @@ int64_t audio_insert(int ch, const aud_item_t *items, int n, const aud_edit_opts
 int64_t audio_update(int ch, uint32_t from, uint32_t to, const aud_item_t *items, int n, const aud_edit_opts_t *o);
 int64_t audio_delete(int ch, uint32_t from, uint32_t to, const aud_edit_opts_t *o);
 int64_t audio_stop(int ch, const aud_edit_opts_t *o);      // ch AUD_ALL: everything
+
+// ---------------------------------------------------------------------------
+// Recording: what the mixer renders, to a WAV file on the card.
+//
+// The mixer task copies each rendered block (after the master volume and
+// mute, so the file is what the headphones get) into a ring in PSRAM; a lower
+// priority writer task drains it to the file in chunks. The file is a 16 bit
+// PCM WAV at the engine's rate; its header is written first with a size of 0
+// and patched every few seconds and at the end, so a recording that a crash or
+// a pulled card cut short still plays up to the last patch. One recording at a
+// time. The DAC stays awake while it runs (silence is recorded too).
+//
+// When the writer cannot keep up (a slow card block) the ring fills, and
+// `priority` says what gives:
+//   AUDIO_REC_PRIO_RECORDING (the default): the file stays complete. The mixer
+//     waits for room, so playback stutters for as long as the card stalls;
+//     past AUDIO_REC_STALL_MS it gives up and the recording ends (STALLED).
+//   AUDIO_REC_PRIO_PLAYBACK: playback stays smooth. A block that finds no room
+//     is left out of the file, which gets silence for its time (the length and
+//     the sync with the music stay right); `dropped_blocks` counts them.
+// The recording stops by itself when the card is `limit_pct` full (90 by
+// default), when a write fails, or at the WAV's size limit; the status says
+// why.
+
+#define AUDIO_REC_PRIO_RECORDING    AUD_REC_PRIO_RECORDING
+#define AUDIO_REC_PRIO_PLAYBACK     AUD_REC_PRIO_PLAYBACK
+#define AUDIO_REC_STALL_MS          1000
+
+typedef struct {
+    int channels;               // in the file: 1 mono (the two channels averaged), 2 stereo; 0: as the engine renders
+    int priority;               // AUDIO_REC_PRIO_RECORDING (0, default) or AUDIO_REC_PRIO_PLAYBACK
+    int limit_pct;              // stop when the card is this full, 1..100; 0: 90
+    int ring_kb;                // 0: the configured size (256 KB); else 16..2048
+} audio_record_opts_t;
+
+typedef struct {
+    bool active;                // recording now
+    int reason;                 // why the last recording ended, AUD_REC_STOP_* (0 while active, or before the first)
+    int channels;               // of the file
+    uint32_t rate;
+    uint32_t bytes;             // sample bytes written to the card so far
+    uint32_t ms;                // that, as time
+    uint32_t dropped_blocks;    // blocks (256 frames) left out of the file: silence in their place (PLAYBACK priority)
+    uint32_t stalls;            // blocks the mixer had to wait for room (RECORDING priority)
+    uint32_t stall_ms;          // the time it waited, in all
+    uint32_t ring_used_pct;
+    uint32_t card_used_pct;     // at the last check (every second)
+    uint32_t ring_bytes;
+} audio_record_status_t;
+
+// Starts recording to path (a file path on the card; an existing file there is
+// replaced). Starts the engine if it is not running. AUD_ERR_STATE: already
+// recording; AUD_ERR_CARDFULL: the card is at the limit already; AUD_ERR_IO:
+// no card or the file can't be made; AUD_ERR_NOMEM: no room for the ring.
+int audio_record_start(const char *path, const audio_record_opts_t *o);
+// Ends the recording and finishes the file (header sizes, closed). Also
+// after a recording ended by itself: it frees what that one still holds.
+// out may be NULL. AUD_ERR_STATE: there is nothing to stop.
+int audio_record_stop(audio_record_status_t *out);
+// Never starts the engine. After a recording ended by itself it frees what
+// that one held (the file is already closed).
+void audio_record_status(audio_record_status_t *out);
 
 typedef struct {
     float cpu, peak_cpu;        // % of the core spent rendering
