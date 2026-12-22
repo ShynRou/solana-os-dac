@@ -1,0 +1,16 @@
+menu "Solana OS board support"
+
+config SOLANA_BSP_SD_SINGLE_BLOCK
+    bool "Write to the microSD card one block per command, without waiting for the card"
+    default n
+    help
+        The card shares its SPI bus with the screen. ESP-IDF's driver holds
+        the bus for a whole write, including the time the card needs to
+        program each block (which can be 100s of ms now and then). With this
+        on, every 512-byte block is its own command and the bus is given back
+        as soon as the block is sent; before the next one the card is asked
+        whether it is ready, and if not the writer sleeps a tick and asks
+        again. Slower on many cards and harder on them. The console's
+        "sd single on|off" switches it at run time.
+
+endmenu

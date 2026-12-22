@@ -102,6 +102,97 @@ static int sd_speed_test(void)
     return bad ? 1 : 0;
 }
 
+// Writes 1 MB to the card in 4 KB write() calls like the recorder does, reads it back, and prints how long the
+// writes took (a histogram and the slowest ones). Compare `sd single off` with `sd single on`.
+static int sd_write_times(void)
+{
+    const int chunk = 4096, n = 256;
+    static const int edges_ms[] = { 2, 5, 10, 20, 50, 100, 250, 1000 };
+    int hist[sizeof(edges_ms) / sizeof(edges_ms[0]) + 1] = { 0 };
+    int slow_ms[3] = { 0, 0, 0 }, slow_at[3] = { 0, 0, 0 };
+    char path[64];
+    snprintf(path, sizeof(path), "%s/wtest.bin", BSP_SD_MOUNT);
+    uint8_t *buf = malloc(chunk);
+    if (!buf) {
+        return 1;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd < 0) {
+        printf("open for write failed\n");
+        free(buf);
+        return 1;
+    }
+    int bad = 0;
+    int64_t t_all = esp_timer_get_time();
+    for (int k = 0; k < n; k++) {
+        for (int i = 0; i < chunk; i++) {
+            buf[i] = (uint8_t)((k * chunk + i) * 7 + k);
+        }
+        int64_t t0 = esp_timer_get_time();
+        if (write(fd, buf, chunk) != chunk) {
+            bad++;
+            break;
+        }
+        int ms = (int)((esp_timer_get_time() - t0 + 500) / 1000);
+        int b = 0;
+        while (b < (int)(sizeof(edges_ms) / sizeof(edges_ms[0])) && ms >= edges_ms[b]) {
+            b++;
+        }
+        hist[b]++;
+        for (int s = 0; s < 3; s++) {
+            if (ms > slow_ms[s]) {
+                for (int q = 2; q > s; q--) {
+                    slow_ms[q] = slow_ms[q - 1];
+                    slow_at[q] = slow_at[q - 1];
+                }
+                slow_ms[s] = ms;
+                slow_at[s] = k;
+                break;
+            }
+        }
+    }
+    close(fd);
+    int64_t t_w = esp_timer_get_time() - t_all;
+    fd = open(path, O_RDONLY);
+    for (int k = 0; fd >= 0 && k < n && !bad; k++) {
+        if (read(fd, buf, chunk) != chunk) {
+            bad++;
+            break;
+        }
+        for (int i = 0; i < chunk; i++) {
+            if (buf[i] != (uint8_t)((k * chunk + i) * 7 + k)) {
+                bad++;
+                break;
+            }
+        }
+    }
+    if (fd >= 0) {
+        close(fd);
+    } else {
+        bad++;
+    }
+    unlink(path);
+    free(buf);
+    bsp_sd_wstats_t st;
+    bsp_sd_write_stats(&st);
+    printf("SD write times (%s): %d KB in %lld ms, read back %s\n", bsp_sd_single_block_writes_get() ? "single blocks" : "ESP-IDF multi-block",
+           chunk * n / 1024, (long long)(t_w / 1000), bad ? "FAILED" : "ok");
+    printf("  4 KB writes by time:");
+    for (size_t b = 0; b < sizeof(hist) / sizeof(hist[0]); b++) {
+        if (b < sizeof(edges_ms) / sizeof(edges_ms[0])) {
+            printf("  <%dms %d", edges_ms[b], hist[b]);
+        } else {
+            printf("  >=%dms %d", edges_ms[b - 1], hist[b]);
+        }
+    }
+    printf("\n  slowest: %d ms (write %d), %d ms (%d), %d ms (%d)\n", slow_ms[0], slow_at[0], slow_ms[1], slow_at[1], slow_ms[2], slow_at[2]);
+    if (bsp_sd_single_block_writes_get()) {
+        printf("  blocks %u, card still busy and the bus handed back %u times, longest wait for ready %u us\n", (unsigned)st.blocks,
+               (unsigned)st.defers, (unsigned)st.max_wait_us);
+    }
+    return bad ? 1 : 0;
+}
+
 static int cmd_sd(int argc, char **argv)
 {
     const char *sub = argc > 1 ? argv[1] : "info";
@@ -119,12 +210,24 @@ static int cmd_sd(int argc, char **argv)
             return 1;
         }
         err = bsp_sd_format();
+    } else if (!strcmp(sub, "single")) {
+        if (argc < 3) {
+            printf("single block writes: %s (sd single on|off)\n", bsp_sd_single_block_writes_get() ? "on" : "off");
+            return 0;
+        }
+        bsp_sd_single_block_writes(!strcmp(argv[2], "on"));
+        printf("single block writes: %s\n", bsp_sd_single_block_writes_get() ? "on" : "off");
+        return 0;
+    } else if (!strcmp(sub, "wtest")) {
+        int rc = sd_write_times();
+        bsp_sd_refresh_usage();
+        return rc;
     } else if (!strcmp(sub, "test")) {
         int rc = sd_speed_test();
         bsp_sd_refresh_usage();
         return rc;
     } else {
-        printf("usage: sd [info|mount|unmount|format yes|test]\n");
+        printf("usage: sd [info|mount|unmount|format yes|test|wtest|single on|off]\n");
         return 1;
     }
     printf("%s\n", esp_err_to_name(err));
@@ -374,7 +477,7 @@ static void start_now(void)
 
     const esp_console_cmd_t cmds[] = {
         { .command = "info", .help = "Board pinout, battery, buttons, SD card", .func = cmd_info },
-        { .command = "sd", .help = "sd [info|mount|unmount|format yes|test]", .func = cmd_sd },
+        { .command = "sd", .help = "sd [info|mount|unmount|format yes|test|wtest|single on|off]", .func = cmd_sd },
         { .command = "ls", .help = "ls [dir] - list files on the SD card", .func = cmd_ls },
         { .command = "cat", .help = "cat <file> - print a text file from the SD card", .func = cmd_cat },
         { .command = "rgb", .help = "rgb <index|all> <r> <g> <b>", .func = cmd_rgb },

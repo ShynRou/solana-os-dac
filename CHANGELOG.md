@@ -6,6 +6,14 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.7.4 (2026-12-22)
+
+- **microSD: optional single-block writes that give the SPI bus back at once** (`components/bsp/bsp_sd.c`, `sd_pkt.h`, `main/core/console.c`; host test of the packet bytes only, compiled against stubs, not built with ESP-IDF or run on a badge; **off by default**):
+  the card shares its SPI bus with the screen, and ESP-IDF's SD driver holds the bus for a whole write, including the time the card needs to program each block (a 458 ms write was seen).
+  With `sd single on` (console, until reboot) or `CONFIG_SOLANA_BSP_SD_SINGLE_BLOCK` (build), every 512-byte block is its own CMD24 with its data CRC; the card is deselected and the bus released as soon as the block is sent, without waiting for the card to finish.
+  Before the next block (or any other command) the card is asked whether it is ready; if not, the bus is released, the writer sleeps a tick and asks again (3 s limit), so the wait is the writer's own time and the screen runs in between.
+  Slower than multi-block on many cards and harder on them. New console commands: `sd single [on|off]`, and `sd wtest` (1 MB in 4 KB writes like the recorder's, read back and checked, with a histogram of the write times, the slowest three, and how often the card was still busy). Run it with `sd single off` and `on` on the same card.
+
 ## 2.7.3 (2026-12-22)
 
 - **Audio: the recording writer writes small chunks and pauses between them** (`components/audio`; host tests only, not built or run on a badge):
