@@ -247,6 +247,12 @@ void bsp_sd_get_info(bsp_sd_info_t *o)
     o->free_bytes = g_sd_free;
 }
 
+// ---- the card's single-block mode (bsp_sd.c on the badge): audio.c turns it on for a recording and puts it back
+_Atomic int g_single_on, g_single_sets;
+void bsp_sd_single_block_writes(bool on) { g_single_on = on; g_single_sets++; }
+bool bsp_sd_single_block_writes_get(void) { return g_single_on; }
+void bsp_sd_write_stats(bsp_sd_wstats_t *out) { memset(out, 0, sizeof(*out)); }
+
 // ---- fwrite the tests can slow down or fail
 _Atomic int g_write_delay_ms, g_write_fail, g_write_calls, g_write_max;
 ssize_t __real_write(int fd, const void *p, size_t n);

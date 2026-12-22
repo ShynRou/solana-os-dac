@@ -284,6 +284,28 @@ static void test_small_paced_writes_keep_up(void)
     free(w.d - 44);
 }
 
+static void test_recording_uses_single_block_writes_and_puts_the_card_back(void)
+{
+    reset();
+    const char *path = "/tmp/rec_single.wav";
+    unlink(path);
+    tone();
+    g_single_on = 1;                                            // the card was in single-block mode already
+    g_single_sets = 0;
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
+    CHECK(g_single_on == 1 && g_single_sets == 1, "turned on for the recording (sets %d)", g_single_sets);
+    wait_blocks(50);
+    stop_wait(NULL);
+    CHECK(g_single_on == 1 && g_single_sets == 2, "and put back to how it was (%d)", g_single_on);
+    g_single_on = 0;
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "start again");
+    CHECK(g_single_on == 1, "on");
+    wait_blocks(50);
+    stop_wait(NULL);
+    CHECK(g_single_on == 0, "off again after the recording");
+    audio_release();
+}
+
 static void test_card_limit(void)
 {
     reset();
@@ -473,6 +495,7 @@ int main(void)
     RUN(test_ring_absorbs_a_slow_card_and_the_writer_is_boosted);
     RUN(test_stop_does_not_wait_for_the_card);
     RUN(test_small_paced_writes_keep_up);
+    RUN(test_recording_uses_single_block_writes_and_puts_the_card_back);
     RUN(test_card_limit);
     RUN(test_write_error);
     RUN(test_stalled_card_gives_up);
