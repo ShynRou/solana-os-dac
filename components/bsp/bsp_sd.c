@@ -215,12 +215,11 @@ static esp_err_t sd_command(int slot, sdmmc_command_t *cmd)
 // programming time (a card can take 100s of ms now and then to erase or clean up) and the stop token's. Here a
 // write is split into one CMD24 per block. A block is sent, the card is deselected and the bus given back at once;
 // the card goes on programming on its own. The next block (or any other command) first looks whether the card is
-// ready: if not, it lets the bus go, sleeps a tick and looks again, so the wait is the writer's own time and the
+// ready: if not, it lets the bus go, naps (a timer, no spinning, no bus) and looks again, so the wait is the writer's own time and the
 // screen runs in between. Costs: a single-block write is slower on many cards and wears them faster than a
 // multi-block one; the data CRC is always sent (the card ignores it when its CRC checking is off).
 // Off by default; the console's `sd single on|off` and CONFIG_SOLANA_BSP_SD_SINGLE_BLOCK switch it.
 
-#define SB_READY_SPIN_US    1500        // look at the busy line this long with the bus held, then give it up for a tick
 #define SB_TIMEOUT_MS       3000        // the card does not come ready in this long: the write fails
 
 #ifdef CONFIG_SOLANA_BSP_SD_SINGLE_BLOCK
@@ -262,34 +261,54 @@ static void sb_deselect(void)
     fast_xfer(&ff, 1);
 }
 
-// With the bus held (bsp_lcd_hold) and CS low: true once the card has let go of MISO (two non-zero bytes, as
-// sdspi does), false after `spin_us`.
-static bool sb_card_ready(int64_t spin_us)
+// One look at the busy line, with the bus held (bsp_lcd_hold) and CS low: the card is ready once it has let go of
+// MISO (two non-zero bytes, as sdspi does). Two bytes of clock, about 10 us.
+static bool sb_card_ready_now(void)
 {
-    int64_t end = esp_timer_get_time() + spin_us;
-    int ok = 0;
-    do {
-        uint8_t b = 0xFF;
-        fast_xfer(&b, 1);
-        if (b != 0) {
-            if (++ok == 2) {
-                return true;
-            }
-        } else {
-            ok = 0;
+    uint8_t b[2] = { 0xFF, 0xFF };
+    fast_xfer(&b[0], 1);
+    fast_xfer(&b[1], 1);
+    return b[0] != 0 && b[1] != 0;
+}
+
+// Sleeps `us` without the bus and without spinning: a one-shot esp_timer gives a semaphore (a task notification
+// would be shared with whoever else wakes this task).
+static SemaphoreHandle_t s_nap_sem;
+static esp_timer_handle_t s_nap_timer;
+
+static void nap_cb(void *arg)
+{
+    xSemaphoreGive(s_nap_sem);
+}
+
+static void sb_nap(int64_t us)
+{
+    if (!s_nap_timer) {
+        s_nap_sem = xSemaphoreCreateBinary();
+        const esp_timer_create_args_t args = { .callback = nap_cb, .name = "sd_nap" };
+        if (!s_nap_sem || esp_timer_create(&args, &s_nap_timer) != ESP_OK) {
+            s_nap_timer = NULL;
+            vTaskDelay(1);
+            return;
         }
-    } while (esp_timer_get_time() < end);
-    return false;
+    }
+    xSemaphoreTake(s_nap_sem, 0);       // a leftover from a nap that was cut short
+    esp_timer_start_once(s_nap_timer, (uint64_t)us);
+    xSemaphoreTake(s_nap_sem, 2);       // two ticks at most, whatever the timer does
+    esp_timer_stop(s_nap_timer);
 }
 
 // Returns with the bus held (bsp_lcd_hold) and the card selected and ready, or an error with the bus released.
+// A card that is still programming costs the bus one look of about 10 us; the wait itself is a nap with the bus
+// given back, 0.3 ms at first and up to 4 ms.
 static esp_err_t sb_select_ready(int timeout_ms)
 {
     int64_t t0 = esp_timer_get_time();
+    int64_t nap = 300;
     for (;;) {
         bsp_lcd_hold();
         gpio_set_level(BOARD_SD_CS, 0);
-        if (sb_card_ready(SB_READY_SPIN_US)) {
+        if (sb_card_ready_now()) {
             return ESP_OK;
         }
         sb_deselect();
@@ -298,7 +317,10 @@ static esp_err_t sb_select_ready(int timeout_ms)
         if (esp_timer_get_time() - t0 > (int64_t)timeout_ms * 1000) {
             return ESP_ERR_TIMEOUT;
         }
-        vTaskDelay(1);                  // the bus is the screen's for a tick
+        sb_nap(nap);
+        if (nap < 4000) {
+            nap *= 2;
+        }
     }
 }
 

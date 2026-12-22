@@ -6,6 +6,12 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.7.6 (2026-12-22)
+
+- **microSD single-block writes: no more waiting with the bus held** (`components/bsp/bsp_sd.c`, `components/audio`; compile-checked against stubs only, never run on a badge):
+  a badge run on 2.7.5 was slower on the screen than before (2.6 fps against 8 to 10). The block itself was sent and the bus released at once, but before the next block the card was polled for up to 1.5 ms with the bus held, and a card still busy then cost a 10 ms tick of sleep, which made the writer too slow for a card that is busy after one block in five.
+  Now one look at the busy line (two bytes, about 10 us) is all the bus is held for; a busy card gets a nap of 0.3 ms, doubling to 4 ms, on a one-shot `esp_timer` with the bus given back and no spinning. The recording writer is lifted to the screen's priority from three quarters full and back at half full (was a quarter), so it no longer stays lifted for the whole recording.
+
 ## 2.7.5 (2026-12-22)
 
 - **Audio: a recording writes the card one block per command and gives the bus back at once** (`components/audio`; host tests only, not built or run on a badge):
