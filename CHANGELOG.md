@@ -6,6 +6,13 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.7.3 (2026-12-22)
+
+- **Audio: the recording writer writes small chunks and pauses between them** (`components/audio`; host tests only, not built or run on a badge):
+  4 KB per write (one cluster, was 8 KB; also 4 KB less internal RAM) and, while the ring is under half full, a 10 ms sleep after each write, so the screen and the app get the CPU and the shared SPI bus between two writes instead of one long burst.
+  4 KB per 10 ms plus the write itself is over 300 KB/s against the 128 KB/s of stereo; above the pace mark the writer goes back to back, and it drains flat out at the end. New Kconfig options `SOLANA_AUDIO_REC_PAUSE_MS` (0 turns it off) and `SOLANA_AUDIO_REC_PACE_PCT`; `_REC_CHUNK_KB` defaults to 4 (1 to 64). Chunk size and pause are logged at start and at the end of a recording.
+  The header and card-limit checks now also run between chunks (every 100 ms), so a ring that never goes quiet can't starve them.
+
 ## 2.7.2 (2026-12-22)
 
 - **Audio: stopping a recording no longer freezes the app** (`components/audio`, `docs/`; host tests only, not built or run on a badge):

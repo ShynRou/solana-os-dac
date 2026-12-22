@@ -263,6 +263,27 @@ static void test_playback_priority_never_waits(void)
     free(w.d - 44);
 }
 
+static void test_small_paced_writes_keep_up(void)
+{
+    reset();
+    const char *path = "/tmp/rec_paced.wav";
+    unlink(path);
+    tone();
+    g_write_calls = g_write_max = 0;
+    audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_RECORDING };
+    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
+    wait_blocks(300);
+    audio_record_status_t st;
+    stop_wait(&st);
+    audio_release();
+    wavfile_t w = load_wav(path);
+    long at = find_start(&w, 2);
+    CHECK(g_write_max <= 4096 && g_write_calls > (int)(w.len / 4096) - 4, "writes of at most 4 KB (largest %d B, %d calls for %zu KB)", g_write_max, g_write_calls, w.len / 1024);
+    CHECK(st.stalls == 0 && st.dropped_blocks == 0 && st.ring_used_pct == 0, "the pacing kept up: no waits (%u), no gaps (%u)", st.stalls, st.dropped_blocks);
+    CHECK(at >= 0 && !memcmp(g_played + (size_t)at * BLOCK * 2, w.d, w.len) && w.len >= 290 * BLOCK * 4, "and the file is complete (%zu blocks)", w.len / (BLOCK * 4));
+    free(w.d - 44);
+}
+
 static void test_card_limit(void)
 {
     reset();
@@ -392,9 +413,9 @@ static void test_ring_absorbs_a_slow_card_and_the_writer_is_boosted(void)
     const char *path = "/tmp/rec_boost.wav";
     unlink(path);
     tone();
-    // The card takes 8 KB per 35 ms (234 KB/s), the mixer makes 512 KB/s here: the ring fills past three quarters, but 256 KB hold
+    // The card takes 4 KB per 15 ms (273 KB/s, 164 KB/s while the writer is pacing itself under half a ring), the mixer makes 512 KB/s here: the ring fills past three quarters, but 256 KB hold
     // the 400 blocks (400 KB) with some room, so neither mode has to give anything up.
-    g_write_delay_ms = 35;
+    g_write_delay_ms = 15;
     g_prio_sets = 0;
     g_prio_now = -1;
     audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_RECORDING, .ring_kb = 256 };
@@ -451,6 +472,7 @@ int main(void)
     RUN(test_playback_priority_never_waits);
     RUN(test_ring_absorbs_a_slow_card_and_the_writer_is_boosted);
     RUN(test_stop_does_not_wait_for_the_card);
+    RUN(test_small_paced_writes_keep_up);
     RUN(test_card_limit);
     RUN(test_write_error);
     RUN(test_stalled_card_gives_up);
