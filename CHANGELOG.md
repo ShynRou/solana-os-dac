@@ -6,6 +6,13 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.7.5 (2026-12-22)
+
+- **Audio: a recording writes the card one block per command and gives the bus back at once** (`components/audio`; host tests only, not built or run on a badge):
+  while a recording runs, the single-block path of 2.7.4 (`components/bsp/bsp_sd.c`) is on, so a card's long programming stalls (a 492 ms write froze the screen for as long) no longer hold the SPI bus it shares with the display. It is put back to how it was when the file is closed, so other card traffic (OTA, saves) is unchanged.
+  New `SOLANA_AUDIO_REC_SINGLE_BLOCK` (default on); `sd single on|off` and `sd wtest` still work. The end-of-recording log gives the single blocks written, how often the card was still busy, and the longest wait for it.
+  **Renamed Kconfig options** so an old saved `sdkconfig` (whose values outrank new defaults and had kept the 8 KB chunk) no longer overrides the defaults: `SOLANA_AUDIO_REC_RING_KB` is `SOLANA_AUDIO_REC_BUFFER_KB`, `_REC_CHUNK_KB` is `_REC_WRITE_KB`, `_REC_BOOST_PRIO` is `_REC_LIFT_PRIO`; the old lines in an `sdkconfig` are ignored.
+
 ## 2.7.4 (2026-12-22)
 
 - **microSD: optional single-block writes that give the SPI bus back at once** (`components/bsp/bsp_sd.c`, `sd_pkt.h`, `main/core/console.c`; host test of the packet bytes only, compiled against stubs, not built with ESP-IDF or run on a badge; **off by default**):

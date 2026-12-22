@@ -87,7 +87,7 @@ config SOLANA_AUDIO_TASK_PRIO
         Above LVGL and the OS task (4), the buttons (5) and Lua (2); below
         Wi-Fi (23).
 
-config SOLANA_AUDIO_REC_RING_KB
+config SOLANA_AUDIO_REC_BUFFER_KB
     int "Recording ring (KB, in PSRAM)"
     default 1024
     range 32 2048
@@ -99,7 +99,7 @@ config SOLANA_AUDIO_REC_RING_KB
         recording starts and freed when it ends; a shorter ring is taken when
         PSRAM is short, never under 32 KB.
 
-config SOLANA_AUDIO_REC_CHUNK_KB
+config SOLANA_AUDIO_REC_WRITE_KB
     int "Recording write size (KB, internal RAM)"
     default 4
     range 1 64
@@ -123,7 +123,7 @@ config SOLANA_AUDIO_REC_TASK_PRIO
         Above Lua (2), below the OS task and LVGL (4), the buttons (5) and
         the mixer (6): the card is never written before the sound is mixed.
 
-config SOLANA_AUDIO_REC_BOOST_PRIO
+config SOLANA_AUDIO_REC_LIFT_PRIO
     int "Recording writer priority while it is behind"
     default 4
     help
@@ -151,9 +151,22 @@ config SOLANA_AUDIO_REC_PACE_PCT
     range 1 100
     help
         While the ring is fuller than this the writer writes chunks back to
-        back (and the mixer may lift its priority, SOLANA_AUDIO_REC_BOOST_PRIO,
+        back (and the mixer may lift its priority, SOLANA_AUDIO_REC_LIFT_PRIO,
         three quarters up) until it is back under the mark. It also drains
         flat out once the recording has ended.
+
+config SOLANA_AUDIO_REC_SINGLE_BLOCK
+    bool "Recording writes the card one block per command, without waiting"
+    default y
+    help
+        While a recording runs the card is written one 512-byte block per
+        command and the shared SPI bus is given back as soon as each block
+        is sent, instead of being held while the card programs it (which can
+        take 100s of ms now and then and freezes the screen). Before the
+        next block the card is asked if it is ready, and if not the writer
+        sleeps a tick and asks again. Slower on many cards and harder on
+        them. Put back to how it was when the recording ends. See
+        components/bsp/bsp_sd.c, "Single-block writes".
 
 config SOLANA_AUDIO_REC_PATCH_S
     int "Recording header update interval (s)"

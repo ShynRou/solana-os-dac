@@ -45,17 +45,22 @@
 #define CONFIG_SOLANA_AUDIO_DMA_BLOCKS  6
 #define CONFIG_SOLANA_AUDIO_TASK_PRIO   6
 #endif
-#ifndef CONFIG_SOLANA_AUDIO_REC_RING_KB
-#define CONFIG_SOLANA_AUDIO_REC_RING_KB     1024
-#define CONFIG_SOLANA_AUDIO_REC_CHUNK_KB    4
+#ifndef CONFIG_SOLANA_AUDIO_REC_BUFFER_KB
+#define CONFIG_SOLANA_AUDIO_REC_BUFFER_KB     1024
+#define CONFIG_SOLANA_AUDIO_REC_WRITE_KB    4
 #define CONFIG_SOLANA_AUDIO_REC_TASK_PRIO   3
 #endif
-#ifndef CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO
-#define CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO  4
+#ifndef CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO
+#define CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO  4
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_PAUSE_MS
 #define CONFIG_SOLANA_AUDIO_REC_PAUSE_MS    10
 #define CONFIG_SOLANA_AUDIO_REC_PACE_PCT    50
+#endif
+#ifdef CONFIG_SOLANA_AUDIO_REC_SINGLE_BLOCK
+#define REC_SINGLE_BLOCK 1          // a recording writes the card one block per command (bsp_sd_single_block_writes)
+#else
+#define REC_SINGLE_BLOCK 0
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_PATCH_S
 #define CONFIG_SOLANA_AUDIO_REC_PATCH_S     30
@@ -200,6 +205,7 @@ static struct {
     TaskHandle_t task;
     bool boosted;               // the writer runs at boost_prio (the mixer decides, rec_boost)
     int base_prio, boost_prio;
+    bool single_prev;           // the card's single-block mode before this recording turned it on
     uint64_t card_total, card_free; // the card's size and free bytes when the recording started
     bool task_started;          // a writer exists whose s_rec_done is not taken yet
     int channels, prio;
@@ -437,11 +443,16 @@ static void rec_writer(void *arg)
     }
     close(fd);
     s_rec.fd = -1;
-    ESP_LOGI(TAG, "recording ended (%d): %u bytes, %u blocks left out, chunk %u B, pause %d ms under %d%%, longest write %d ms, ring peak %u%%, writer lifted %u times, output underruns during %u", (int)atomic_load(&s_rec_reason),
+    bsp_sd_wstats_t ws = { 0 };
+    if (REC_SINGLE_BLOCK) {
+        bsp_sd_write_stats(&ws);
+        bsp_sd_single_block_writes(s_rec.single_prev);
+    }
+    ESP_LOGI(TAG, "recording ended (%d): %u bytes, %u blocks left out, chunk %u B, pause %d ms under %d%%, longest write %d ms, ring peak %u%%, writer lifted %u times, output underruns during %u, single blocks %u (card still busy %u times, longest wait %u us)", (int)atomic_load(&s_rec_reason),
              (unsigned)bytes, (unsigned)aud_rec_lost_blocks(&s_rec.ring), (unsigned)s_rec.chunk_bytes, REC_PAUSE_MS,
              CONFIG_SOLANA_AUDIO_REC_PACE_PCT, (int)(worst_us / 1000),
              (unsigned)(peak * 100 / s_rec.ring.slots), (unsigned)atomic_load(&s_rec_boosts),
-             (unsigned)(audio_port_underruns() - s_rec_underruns0));
+             (unsigned)(audio_port_underruns() - s_rec_underruns0), (unsigned)ws.blocks, (unsigned)ws.defers, (unsigned)ws.max_wait_us);
     atomic_store(&s_rec_wfin, true);
     xSemaphoreGive(s_rec_done);
     vTaskDelete(NULL);
@@ -1416,7 +1427,7 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
     if (rc == AUD_OK) {
         // The ring in PSRAM (never so much that the OS's reserve is touched), shorter if it has to be.
         size_t slot_bytes = (size_t)BLOCK * (size_t)channels * sizeof(int16_t);
-        size_t want = (size_t)(o->ring_kb ? o->ring_kb : CONFIG_SOLANA_AUDIO_REC_RING_KB) * 1024;
+        size_t want = (size_t)(o->ring_kb ? o->ring_kb : CONFIG_SOLANA_AUDIO_REC_BUFFER_KB) * 1024;
         size_t min = (size_t)REC_MIN_KB * 1024 < want ? (size_t)REC_MIN_KB * 1024 : want;
         size_t reserve = (size_t)CONFIG_SOLANA_AUDIO_RESERVE_KB * 1024;
         size_t free_ = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
@@ -1432,7 +1443,7 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
         s_rec.mem = want <= room && slots >= 2 ? heap_caps_malloc(aud_rec_mem_size(slots, BLOCK, (uint32_t)channels), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
         // The writer's buffer: whole 4 KB clusters (so a write is whole sectors and clusters, the shape the card
         // and FatFs are fastest at), as big as internal RAM allows down to REC_MIN_CHUNK.
-        uint32_t cb = (uint32_t)CONFIG_SOLANA_AUDIO_REC_CHUNK_KB * 1024;
+        uint32_t cb = (uint32_t)CONFIG_SOLANA_AUDIO_REC_WRITE_KB * 1024;
         while (cb > REC_MIN_CHUNK && cb > want / 4) {
             cb /= 2;                            // a short ring keeps room for several chunks
         }
@@ -1466,8 +1477,8 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
         atomic_store(&s_rec_boosts, 0);
         s_rec_underruns0 = audio_port_underruns();
         s_rec.base_prio = CONFIG_SOLANA_AUDIO_REC_TASK_PRIO;
-        s_rec.boost_prio = CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO < CONFIG_SOLANA_AUDIO_TASK_PRIO
-                               ? CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO
+        s_rec.boost_prio = CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO < CONFIG_SOLANA_AUDIO_TASK_PRIO
+                               ? CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO
                                : CONFIG_SOLANA_AUDIO_TASK_PRIO - 1;     // never up with the mixer
         s_rec.card_total = card.total_bytes;
         s_rec.card_free = card.free_bytes;
@@ -1490,6 +1501,12 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
         } else {
             s_rec.task_started = true;
             s_rec_any = true;
+            if (REC_SINGLE_BLOCK) {
+                // One block per command, the bus handed back at once: a card's long programming stalls then
+                // no longer freeze the screen (bsp_sd.c). Put back by the writer when the file is closed.
+                s_rec.single_prev = bsp_sd_single_block_writes_get();
+                bsp_sd_single_block_writes(true);
+            }
             atomic_store(&s_rec_live, true);    // the mixer taps from its next block
             ESP_LOGI(TAG, "recording: %s, %lu Hz, %d ch, ring %u KB, chunk %u B, pause %d ms under %d%%, %s first", path, (unsigned long)s_rate,
                      channels, (unsigned)(s_rec.ring.slots * s_rec.ring.slot_bytes / 1024), (unsigned)s_rec.chunk_bytes, REC_PAUSE_MS,
