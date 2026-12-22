@@ -6,6 +6,15 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.7.1 (2026-12-22)
+
+- **Audio: recording no longer has to choose between smooth playback and a whole file** (`components/audio`, `emulator/`; host tests only, not built or run on a badge):
+  the recording ring is 1 MB (8 s of stereo, was 256 KB), the writer writes 16 KB chunks (was 8 KB, halved down to 4 KB when internal RAM is short) with plain `write()` instead of stdio,
+  and while the ring is over half full the mixer lifts the writer from priority 3 to 5 (above LVGL and the OS task) until the ring is down to an eighth, so a busy screen can't starve it.
+  The header is patched every 30 s (was 4 s; each patch is an `fsync`), and the card's fullness is worked out from the bytes written instead of asking the card driver every second.
+  The end of a recording logs the longest single write and the fullest the ring got. New Kconfig options `SOLANA_AUDIO_REC_BOOST_PRIO`, `SOLANA_AUDIO_REC_PATCH_S`; `_REC_RING_KB` now defaults to 1024 and `_REC_CHUNK_KB` to 16.
+  `priority` is unchanged; it now only matters when the card stops answering for seconds. The emulator gained `vTaskPrioritySet`.
+
 ## 2.7.0 (2026-12-16)
 
 - **Audio: record the output to a WAV file** (`components/audio`, `main/lua/lua_audio.c`, `main/lua/lua_files.c`, `docs/LUA_API.md`, `docs/C_API.md`, `sdk/c/include/badge.h`; host tests only, not built or run on a badge):

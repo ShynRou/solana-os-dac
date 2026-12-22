@@ -208,6 +208,32 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t
     return xTaskCreate(fn, name, stack, arg, prio, out);
 }
 
+// Moves the task to its place in the priority-ordered list.
+void vTaskPrioritySet(TaskHandle_t t, UBaseType_t prio)
+{
+    if (!t) {
+        t = s_current;
+    }
+    if (!t) {
+        return;
+    }
+    struct emu_task **pp = &s_tasks;
+    while (*pp && *pp != t) {
+        pp = &(*pp)->next;
+    }
+    if (!*pp) {
+        return;                                 // not in the list (deleted)
+    }
+    *pp = t->next;
+    t->prio = prio;
+    pp = &s_tasks;
+    while (*pp && (*pp)->prio >= prio) {
+        pp = &(*pp)->next;
+    }
+    t->next = *pp;
+    *pp = t;
+}
+
 void vTaskDelete(TaskHandle_t t)
 {
     if (!t) {

@@ -366,6 +366,33 @@ static void test_no_memory(void)
           "bad arguments");
 }
 
+static void test_ring_absorbs_a_slow_card_and_the_writer_is_boosted(void)
+{
+    reset();
+    const char *path = "/tmp/rec_boost.wav";
+    unlink(path);
+    tone();
+    // The card takes 16 KB per 60 ms (270 KB/s), the mixer makes 512 KB/s here: the ring fills, but 256 KB hold
+    // the 400 blocks (400 KB) with room to spare, so neither mode has to give anything up.
+    g_write_delay_ms = 60;
+    g_prio_sets = 0;
+    g_prio_now = -1;
+    audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_RECORDING, .ring_kb = 256 };
+    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
+    wait_blocks(400);
+    int boosted_to = g_prio_now;
+    int sets = g_prio_sets;
+    audio_record_status_t st;
+    audio_record_stop(&st);
+    audio_release();
+    wavfile_t w = load_wav(path);
+    long at = find_start(&w, 2);
+    CHECK(sets > 0 && boosted_to == 5, "the writer was lifted when the ring passed half (%d priority changes, now %d)", sets, boosted_to);
+    CHECK(st.stalls == 0 && st.dropped_blocks == 0, "the ring took it: no waiting (%u), no gaps (%u)", st.stalls, st.dropped_blocks);
+    CHECK(at >= 0 && !memcmp(g_played + (size_t)at * BLOCK * 2, w.d, w.len) && w.len >= 390 * BLOCK * 4, "and the file is complete (%zu blocks)", w.len / (BLOCK * 4));
+    free(w.d - 44);
+}
+
 #define RUN(t) do { s_test = #t; t(); } while (0)
 
 int main(void)
@@ -377,6 +404,7 @@ int main(void)
     RUN(test_mono);
     RUN(test_recording_priority_stalls_but_keeps_everything);
     RUN(test_playback_priority_never_waits);
+    RUN(test_ring_absorbs_a_slow_card_and_the_writer_is_boosted);
     RUN(test_card_limit);
     RUN(test_write_error);
     RUN(test_stalled_card_gives_up);
