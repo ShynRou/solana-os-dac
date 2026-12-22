@@ -212,8 +212,10 @@ typedef struct {
 // recording; AUD_ERR_CARDFULL: the card is at the limit already; AUD_ERR_IO:
 // no card or the file can't be made; AUD_ERR_NOMEM: no room for the ring.
 int audio_record_start(const char *path, const audio_record_opts_t *o);
-// Ends the recording and finishes the file (header sizes, closed). Also
-// after a recording ended by itself: it frees what that one still holds.
+// Ends the recording and returns at once; the writer finishes the file
+// (header sizes, closed) in the background, so bytes in out may be a little
+// short and a start right after can answer AUD_ERR_STATE. Also after a
+// recording ended by itself: it frees what that one still holds.
 // out may be NULL. AUD_ERR_STATE: there is nothing to stop.
 int audio_record_stop(audio_record_status_t *out);
 // Never starts the engine. After a recording ended by itself it frees what
