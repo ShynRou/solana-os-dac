@@ -40,6 +40,18 @@ void bsp_sd_refresh_usage(void);
 const char *bsp_sd_state_str(bsp_sd_state_t s);
 void bsp_sd_print_card(void);
 
+// Writes one 512-byte block per command and gives the SPI bus back at once instead of holding it while the card
+// programs (bsp_sd.c, "Single-block writes"); the screen runs in between. Slower on many cards, wears them more.
+// Off by default (CONFIG_SOLANA_BSP_SD_SINGLE_BLOCK). Setting it clears the statistics.
+void bsp_sd_single_block_writes(bool on);
+bool bsp_sd_single_block_writes_get(void);
+typedef struct {
+    uint32_t blocks;        // blocks written this way
+    uint32_t defers;        // times the card was still busy and the bus was handed back for a tick
+    uint32_t max_wait_us;   // the longest a block waited for the card to come ready (bus held for the spin only)
+} bsp_sd_wstats_t;
+void bsp_sd_write_stats(bsp_sd_wstats_t *out);
+
 // ---- Display (ILI9341 + LVGL) ----
 lv_display_t *bsp_display_start(void);
 void bsp_backlight(bool on);
