@@ -101,8 +101,8 @@ config SOLANA_AUDIO_REC_RING_KB
 
 config SOLANA_AUDIO_REC_CHUNK_KB
     int "Recording write size (KB, internal RAM)"
-    default 8
-    range 4 64
+    default 4
+    range 1 64
     help
         The writer task copies this much of the ring into one buffer in
         internal RAM and writes it to the card in one call. A multiple of the
@@ -110,7 +110,9 @@ config SOLANA_AUDIO_REC_CHUNK_KB
         The card is on the screen's SPI bus and a write keeps the screen off
         it for as long as it takes (the card's own busy time included), so a
         bigger chunk means a longer freeze of the display: 16 KB was tried
-        and a badge showed a 458 ms write; 8 KB is the default.
+        and a badge showed a 458 ms write. 4 KB (one cluster) is the default,
+        paced by SOLANA_AUDIO_REC_PAUSE_MS; it also costs the least internal
+        RAM. Halved (down to 1 KB) when internal RAM is short.
         Halved (down to 4 KB) when internal RAM is short, and never more than
         a quarter of the ring.
 
@@ -132,6 +134,26 @@ config SOLANA_AUDIO_REC_BOOST_PRIO
         freezing the screen. Above 4 the writer starves them (a badge showed
         screen stalls of 600 ms and the app watchdog firing at 5). Set it
         equal to the writer's own priority to turn this off.
+
+config SOLANA_AUDIO_REC_PAUSE_MS
+    int "Recording writer pause after each chunk (ms)"
+    default 10
+    range 0 100
+    help
+        After each small write the writer sleeps this long (at least one
+        tick), so the screen and the app get the CPU and the SPI bus in
+        between instead of one long burst. 4 KB per 10 ms plus the write
+        itself is far above the 128 KB/s of stereo. 0 turns the pacing off.
+
+config SOLANA_AUDIO_REC_PACE_PCT
+    int "Recording ring fill above which the writer does not pause (%)"
+    default 50
+    range 1 100
+    help
+        While the ring is fuller than this the writer writes chunks back to
+        back (and the mixer may lift its priority, SOLANA_AUDIO_REC_BOOST_PRIO,
+        three quarters up) until it is back under the mark. It also drains
+        flat out once the recording has ended.
 
 config SOLANA_AUDIO_REC_PATCH_S
     int "Recording header update interval (s)"

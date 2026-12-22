@@ -90,7 +90,7 @@ audio.note_on ... -> producer rings -> aud_render(256 frames) -> int16 -> 6 x 25
 
 ```
 mixer task (prio 6)                              writer task "audio_rec" (prio 3)
-aud_render -> s_buf --tap--> ring (PSRAM, 1 MB) --8 KB chunks--> write() --> FAT on the SD card
+aud_render -> s_buf --tap--> ring (PSRAM, 1 MB) --4 KB chunks--> write() --> FAT on the SD card
               (block copy; mono = (L+R)/2)         core/aud_rec.c    header patched every 30 s; the mixer lifts the
                                                                      writer to prio 4 while the ring is 3/4 full
 ```
@@ -100,6 +100,7 @@ aud_render -> s_buf --tap--> ring (PSRAM, 1 MB) --8 KB chunks--> write() --> FAT
 - **Overflow policy** (`priority`): `AUD_REC_PRIO_RECORDING` (default) makes the mixer wait for room (a tick at a time, woken by the writer), so the file stays whole and the sound stutters while the card stalls; after `AUDIO_REC_STALL_MS` (1 s) the recording ends and playback resumes. `AUD_REC_PRIO_PLAYBACK` never waits: a block with no room is a *gap* the writer expands to silence in its place, so the file keeps the time of the music.
 - **File.** 44 byte header first (sizes 0), patched with the real sizes every 30 s (`CONFIG_SOLANA_AUDIO_REC_PATCH_S`; a seek, a write and an `fsync`) and at the end, so a crash keeps everything up to the last patch. Stops at 2 GB (`AUD_REC_STOP_SIZE`).
 - **Card limit.** The writer works the card's fullness out once a second from the free bytes at the start less what it has written (no call into the card's driver, which could wait behind its own write), and measures it again every 30 s; at `limit_pct` (90) it ends the recording (`AUD_REC_STOP_CARD_FULL`), and a start refuses a card that is already there (`AUD_ERR_CARDFULL`). The ring is then still drained to the file.
+- **Paced writes.** The writer writes `CONFIG_SOLANA_AUDIO_REC_CHUNK_KB` (4 KB) at a time and sleeps `CONFIG_SOLANA_AUDIO_REC_PAUSE_MS` (10 ms) after each while the ring is under `CONFIG_SOLANA_AUDIO_REC_PACE_PCT` (50 %) full; past it, back to back. The sleep is what lets LVGL, the app and the shared SPI bus run between writes; it costs no throughput because the ring just fills to the mark and the writer speeds up. The header and card checks run every 100 ms between chunks.
 - **Stopping never waits for the card.** `audio_record_stop` (an app callback, which the app watchdog stops after 200 ms) only ends the recording and returns; the writer puts the rest of the ring on the card in the background, lifted to the boost priority, and closes the file. Its memory is freed by the next status, start or release; a start while it is still closing answers `AUD_ERR_STATE`. A badge lost its app to a stop that waited for a backed up writer.
 - **Ending** is a handshake so nothing is freed under a running task: whoever ends it sets the reason and `s_rec_req`; the mixer closes the ring at its next block; the writer drains, patches the header, closes the file and ends itself; then `rec_teardown_locked` (under `s_lock`: stop, status after an auto-stop, `audio_release`) frees the ring. A writer stuck on a dead card for 10 s is abandoned with its memory rather than freed under it.
 - The DAC does not sleep while recording. The recording is the output after the master volume and mute.

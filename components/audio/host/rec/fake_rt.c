@@ -248,7 +248,7 @@ void bsp_sd_get_info(bsp_sd_info_t *o)
 }
 
 // ---- fwrite the tests can slow down or fail
-_Atomic int g_write_delay_ms, g_write_fail;
+_Atomic int g_write_delay_ms, g_write_fail, g_write_calls, g_write_max;
 ssize_t __real_write(int fd, const void *p, size_t n);
 ssize_t __wrap_write(int fd, const void *p, size_t n)
 {
@@ -257,6 +257,12 @@ ssize_t __wrap_write(int fd, const void *p, size_t n)
     }
     if (g_write_delay_ms && n > 100) {
         usleep((useconds_t)g_write_delay_ms * 1000);
+    }
+    if (n > 100) {
+        g_write_calls++;
+        if ((int)n > g_write_max) {
+            g_write_max = (int)n;
+        }
     }
     ssize_t r = __real_write(fd, p, n);
     uint64_t b = r > 0 ? (uint64_t)r : 0;

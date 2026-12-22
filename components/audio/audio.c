@@ -47,11 +47,15 @@
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_RING_KB
 #define CONFIG_SOLANA_AUDIO_REC_RING_KB     1024
-#define CONFIG_SOLANA_AUDIO_REC_CHUNK_KB    8
+#define CONFIG_SOLANA_AUDIO_REC_CHUNK_KB    4
 #define CONFIG_SOLANA_AUDIO_REC_TASK_PRIO   3
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO
 #define CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO  4
+#endif
+#ifndef CONFIG_SOLANA_AUDIO_REC_PAUSE_MS
+#define CONFIG_SOLANA_AUDIO_REC_PAUSE_MS    10
+#define CONFIG_SOLANA_AUDIO_REC_PACE_PCT    50
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_PATCH_S
 #define CONFIG_SOLANA_AUDIO_REC_PATCH_S     30
@@ -181,7 +185,9 @@ void audio_setting_set_muted(bool m)
 #define REC_PATCH_MS        (CONFIG_SOLANA_AUDIO_REC_PATCH_S * 1000)   // the header's sizes are brought up to date this often (each is an fsync)
 #define REC_CARD_MS         1000        // the card's fullness is worked out this often (from the bytes written)
 #define REC_CARD_SYNC_MS    30000       // and measured again this often (the FAT's free count; nobody else may be writing)
-#define REC_MIN_CHUNK       4096
+#define REC_PAUSE_MS        CONFIG_SOLANA_AUDIO_REC_PAUSE_MS    // the writer sleeps this long after each chunk while the ring is under the pace mark
+#define REC_HOUSE_MS        100
+#define REC_MIN_CHUNK       1024
 #define REC_POLL_MS         40
 #define REC_FINISH_WAIT_MS  10000
 
@@ -332,8 +338,12 @@ static void rec_writer(void *arg)
     int64_t last_patch = esp_timer_get_time(), last_card = 0, last_sync = last_patch;
     int64_t worst_us = 0;                       // the longest single write, for the log
     uint32_t peak = 0;                          // the fullest the ring got, in slots
+    int64_t last_house = last_patch;            // the header, the card limit: looked at between chunks at least this often
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(REC_POLL_MS));
+        // Sleep until a chunk is ready, unless one already is (the ring may be backed up and never go quiet).
+        if (!atomic_load(&s_rec.ring.closed) && aud_rec_used_slots(&s_rec.ring) * s_rec.ring.slot_bytes < s_rec.chunk_bytes) {
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(REC_POLL_MS));
+        }
         bool closed = atomic_load(&s_rec.ring.closed);
         for (;;) {
             uint32_t used_slots = aud_rec_used_slots(&s_rec.ring);
@@ -371,11 +381,23 @@ static void rec_writer(void *arg)
                 }
             }
             xSemaphoreGive(s_rec_room);
+            // Paced: a short sleep after each small write lets the screen and the app have the CPU (and the
+            // SPI bus) between two of them. Only while the ring is under the pace mark: past it the writer goes
+            // back to back, and at the end it drains flat out.
+            if (REC_PAUSE_MS > 0 && !closed && !atomic_load(&s_rec_req) &&
+                aud_rec_used_slots(&s_rec.ring) * 100 < s_rec.ring.slots * (uint32_t)CONFIG_SOLANA_AUDIO_REC_PACE_PCT) {
+                vTaskDelay(pdMS_TO_TICKS(REC_PAUSE_MS) ? pdMS_TO_TICKS(REC_PAUSE_MS) : 1);
+                closed = atomic_load(&s_rec.ring.closed);
+            }
+            if (esp_timer_get_time() - last_house >= REC_HOUSE_MS * 1000) {
+                break;                          // a ring that stays busy must not starve the header and the card checks
+            }
         }
         if (aud_rec_finished(&s_rec.ring)) {
             break;
         }
         int64_t now = esp_timer_get_time();
+        last_house = now;
         if (!dead && bytes != patched && now - last_patch >= (int64_t)REC_PATCH_MS * 1000) {
             if (rec_patch(fd, bytes)) {
                 patched = bytes;
@@ -415,8 +437,9 @@ static void rec_writer(void *arg)
     }
     close(fd);
     s_rec.fd = -1;
-    ESP_LOGI(TAG, "recording ended (%d): %u bytes, %u blocks left out, longest write %d ms, ring peak %u%%, writer lifted %u times, output underruns during %u", (int)atomic_load(&s_rec_reason),
-             (unsigned)bytes, (unsigned)aud_rec_lost_blocks(&s_rec.ring), (int)(worst_us / 1000),
+    ESP_LOGI(TAG, "recording ended (%d): %u bytes, %u blocks left out, chunk %u B, pause %d ms under %d%%, longest write %d ms, ring peak %u%%, writer lifted %u times, output underruns during %u", (int)atomic_load(&s_rec_reason),
+             (unsigned)bytes, (unsigned)aud_rec_lost_blocks(&s_rec.ring), (unsigned)s_rec.chunk_bytes, REC_PAUSE_MS,
+             CONFIG_SOLANA_AUDIO_REC_PACE_PCT, (int)(worst_us / 1000),
              (unsigned)(peak * 100 / s_rec.ring.slots), (unsigned)atomic_load(&s_rec_boosts),
              (unsigned)(audio_port_underruns() - s_rec_underruns0));
     atomic_store(&s_rec_wfin, true);
@@ -1468,8 +1491,9 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
             s_rec.task_started = true;
             s_rec_any = true;
             atomic_store(&s_rec_live, true);    // the mixer taps from its next block
-            ESP_LOGI(TAG, "recording: %s, %lu Hz, %d ch, ring %u KB, %s first", path, (unsigned long)s_rate, channels,
-                     (unsigned)(s_rec.ring.slots * s_rec.ring.slot_bytes / 1024),
+            ESP_LOGI(TAG, "recording: %s, %lu Hz, %d ch, ring %u KB, chunk %u B, pause %d ms under %d%%, %s first", path, (unsigned long)s_rate,
+                     channels, (unsigned)(s_rec.ring.slots * s_rec.ring.slot_bytes / 1024), (unsigned)s_rec.chunk_bytes, REC_PAUSE_MS,
+                     CONFIG_SOLANA_AUDIO_REC_PACE_PCT,
                      o->priority == AUD_REC_PRIO_PLAYBACK ? "playback" : "recording");
         }
     }
