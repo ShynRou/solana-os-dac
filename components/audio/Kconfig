@@ -101,12 +101,16 @@ config SOLANA_AUDIO_REC_RING_KB
 
 config SOLANA_AUDIO_REC_CHUNK_KB
     int "Recording write size (KB, internal RAM)"
-    default 16
+    default 8
     range 4 64
     help
         The writer task copies this much of the ring into one buffer in
         internal RAM and writes it to the card in one call. A multiple of the
         card's 4 KB clusters writes whole sectors in one multi-block command.
+        The card is on the screen's SPI bus and a write keeps the screen off
+        it for as long as it takes (the card's own busy time included), so a
+        bigger chunk means a longer freeze of the display: 16 KB was tried
+        and a badge showed a 458 ms write; 8 KB is the default.
         Halved (down to 4 KB) when internal RAM is short, and never more than
         a quarter of the ring.
 
@@ -119,14 +123,15 @@ config SOLANA_AUDIO_REC_TASK_PRIO
 
 config SOLANA_AUDIO_REC_BOOST_PRIO
     int "Recording writer priority while it is behind"
-    default 5
+    default 4
     help
-        While the ring is half full the mixer lifts the writer to this
-        priority (never to the mixer's own), above LVGL and the OS task, and
-        sets it back when the ring is down to an eighth. The writer then
-        catches up in a burst instead of the recording giving up a block or
-        the mixer waiting. Set it equal to the writer's own priority to turn
-        this off.
+        While the ring is three quarters full the mixer lifts the writer to
+        this priority (never to the mixer's own) and sets it back when the
+        ring is down to a quarter. 4 is the priority of LVGL and the OS task:
+        the three share the CPU in turn, so the writer catches up without
+        freezing the screen. Above 4 the writer starves them (a badge showed
+        screen stalls of 600 ms and the app watchdog firing at 5). Set it
+        equal to the writer's own priority to turn this off.
 
 config SOLANA_AUDIO_REC_PATCH_S
     int "Recording header update interval (s)"
