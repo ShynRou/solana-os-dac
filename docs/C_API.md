@@ -1098,7 +1098,7 @@ typedef struct { int active; audio_record_reason reason; int32_t channels, rate,
                  stalls, stall_ms, ring_used, card_used; } audio_record_status_t;
 int audio_record_start(const char *name, const audio_record_opts *o);  // 0, or BADGE_ERR with the reason
 int audio_record_status(audio_record_status_t *out);                   // poll while recording
-int audio_record_stop(audio_record_status_t *out);                     // closes the file; out may be NULL
+int audio_record_stop(audio_record_status_t *out);                     // ends it and returns at once (the file is closed in the background, a start right after may say "already"); out may be NULL
 ```
 
 The Lua page has the behaviour, limits and parameter ranges. Complete apps: a test bench in

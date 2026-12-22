@@ -6,6 +6,13 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.7.2 (2026-12-22)
+
+- **Audio: stopping a recording no longer freezes the app** (`components/audio`, `docs/`; host tests only, not built or run on a badge):
+  a badge log showed the app watchdog ("native code ran over 200 ms in one callback") firing during `audio.record_stop()`, which waited for the writer to put the ring on the card (behind the screen's task). `audio_record_stop` now ends the recording and returns at once; the file is closed in the background (memory freed by the next status, start or release; a start while it still closes says `AUD_ERR_STATE`, `bytes` in the returned table may be a little short).
+  The writer boost of 2.7.1 (priority 5, above the screen) is gone: it is priority 4, shared with LVGL and the OS task, and starts at three quarters full (back at a quarter); writes are 8 KB again (the card holds the screen's SPI bus for a whole write: 16 KB showed a 458 ms one).
+  The end-of-recording log now also says how many times the writer was lifted and how many output underruns happened during the recording.
+
 ## 2.7.1 (2026-12-22)
 
 - **Audio: recording no longer has to choose between smooth playback and a whole file** (`components/audio`, `emulator/`; host tests only, not built or run on a badge):

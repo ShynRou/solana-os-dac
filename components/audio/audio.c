@@ -47,11 +47,11 @@
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_RING_KB
 #define CONFIG_SOLANA_AUDIO_REC_RING_KB     1024
-#define CONFIG_SOLANA_AUDIO_REC_CHUNK_KB    16
+#define CONFIG_SOLANA_AUDIO_REC_CHUNK_KB    8
 #define CONFIG_SOLANA_AUDIO_REC_TASK_PRIO   3
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO
-#define CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO  5
+#define CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO  4
 #endif
 #ifndef CONFIG_SOLANA_AUDIO_REC_PATCH_S
 #define CONFIG_SOLANA_AUDIO_REC_PATCH_S     30
@@ -206,6 +206,8 @@ static atomic_bool s_rec_req;           // the recording is over: close the ring
 static atomic_bool s_rec_wfin;
 static atomic_int s_rec_reason;
 static atomic_uint s_rec_bytes, s_rec_stalls, s_rec_stall_ms, s_rec_card_pct;
+static atomic_uint s_rec_boosts;
+static uint32_t s_rec_underruns0;       // the output's underrun count when the recording started
 static bool s_rec_any, s_rec_stuck;
 
 // Ends the recording for `reason` (the first reason stays). Any task.
@@ -224,6 +226,9 @@ static void rec_boost(bool on)
     if (on != s_rec.boosted && s_rec.boost_prio > s_rec.base_prio) {
         vTaskPrioritySet(s_rec.task, (UBaseType_t)(on ? s_rec.boost_prio : s_rec.base_prio));
         s_rec.boosted = on;
+        if (on) {
+            atomic_fetch_add(&s_rec_boosts, 1);
+        }
     }
 }
 
@@ -233,6 +238,7 @@ static void rec_tap(void)
     if (atomic_load(&s_rec_req)) {
         aud_rec_close(&s_rec.ring);
         atomic_store(&s_rec_live, false);
+        rec_boost(true);                        // the last of the ring goes to the card without waiting for the UI
         return;
     }
     if (aud_rec_push(&s_rec.ring, s_buf)) {
@@ -240,9 +246,9 @@ static void rec_tap(void)
         if (used * s_rec.ring.slot_bytes >= s_rec.chunk_bytes) {
             xTaskNotifyGive(s_rec.task);
         }
-        if (used * 2 >= s_rec.ring.slots) {
-            rec_boost(true);                    // the writer is behind: let it ahead of the UI
-        } else if (used * 8 <= s_rec.ring.slots) {
+        if (used * 4 >= s_rec.ring.slots * 3) {
+            rec_boost(true);                    // the writer is far behind: let it share the CPU with the UI
+        } else if (used * 4 <= s_rec.ring.slots) {
             rec_boost(false);
         }
         return;
@@ -409,9 +415,10 @@ static void rec_writer(void *arg)
     }
     close(fd);
     s_rec.fd = -1;
-    ESP_LOGI(TAG, "recording ended (%d): %u bytes, %u blocks left out, longest write %d ms, ring peak %u%%", (int)atomic_load(&s_rec_reason),
+    ESP_LOGI(TAG, "recording ended (%d): %u bytes, %u blocks left out, longest write %d ms, ring peak %u%%, writer lifted %u times, output underruns during %u", (int)atomic_load(&s_rec_reason),
              (unsigned)bytes, (unsigned)aud_rec_lost_blocks(&s_rec.ring), (int)(worst_us / 1000),
-             (unsigned)(peak * 100 / s_rec.ring.slots));
+             (unsigned)(peak * 100 / s_rec.ring.slots), (unsigned)atomic_load(&s_rec_boosts),
+             (unsigned)(audio_port_underruns() - s_rec_underruns0));
     atomic_store(&s_rec_wfin, true);
     xSemaphoreGive(s_rec_done);
     vTaskDelete(NULL);
@@ -1433,6 +1440,8 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
         xSemaphoreTake(s_rec_done, 0);
         s_rec.fd = fd;
         s_rec.boosted = false;
+        atomic_store(&s_rec_boosts, 0);
+        s_rec_underruns0 = audio_port_underruns();
         s_rec.base_prio = CONFIG_SOLANA_AUDIO_REC_TASK_PRIO;
         s_rec.boost_prio = CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO < CONFIG_SOLANA_AUDIO_TASK_PRIO
                                ? CONFIG_SOLANA_AUDIO_REC_BOOST_PRIO
@@ -1506,7 +1515,17 @@ int audio_record_stop(audio_record_status_t *out)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool any = s_rec_any;
-    rec_teardown_locked();
+    // Never waits for the writer: the caller is an app callback (the app watchdog stops one that takes 200 ms,
+    // and a badge lost the app that way), and the writer may have seconds of ring to put on the card behind the
+    // screen. The recording is ended (the mixer closes the ring at its next block); the writer finishes the file
+    // in the background, and what it held is freed by the next status, start or release.
+    if (s_rec.mem) {
+        if (atomic_load(&s_rec_wfin)) {
+            rec_teardown_locked();
+        } else if (s_rec.task_started) {
+            rec_halt(AUD_REC_STOP_USER);
+        }
+    }
     if (out) {
         rec_fill(out);
     }
