@@ -13,6 +13,7 @@ BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t
                                    UBaseType_t prio, TaskHandle_t *out, BaseType_t core);
 #define xTaskCreateWithCaps(fn, name, stack, arg, prio, out, caps) xTaskCreate(fn, name, stack, arg, prio, out)
 void vTaskDelete(TaskHandle_t t);
+void vTaskPrioritySet(TaskHandle_t t, UBaseType_t prio);
 #define vTaskDeleteWithCaps(t) vTaskDelete(t)
 void vTaskDelay(TickType_t ticks);
 BaseType_t xTaskDelayUntil(TickType_t *prev, TickType_t inc);

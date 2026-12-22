@@ -47,7 +47,7 @@ clean:
 #   make rectest-tsan    the same under ThreadSanitizer (the ring's two threads)
 REC_SRC := rec/test_record.c rec/fake_rt.c ../audio.c $(CORE)
 REC_INC := -Irec/fake -Irec -I../../../emulator/shim -I../../bsp/include -I../include -I../core
-REC_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -DAUD_TL_NODES=256 -Wl,--wrap=fwrite
+REC_CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-unused-function -DAUD_TL_NODES=256 -Wl,--wrap=write
 
 build/rec_test: $(REC_SRC) $(HDRS) ../audio.c rec/fake_rt.h | build
 	$(CC) $(REC_CFLAGS) $(SAN) $(REC_INC) -o $@ $(REC_SRC) -lm -lpthread

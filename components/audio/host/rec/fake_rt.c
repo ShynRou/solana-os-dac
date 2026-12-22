@@ -1,8 +1,8 @@
 // A host stand-in for what audio.c needs of ESP-IDF, so the recording service (audio.c: the mixer tap, the
 // writer task, the file, the card limit) can run on a PC with real threads and be tested end to end:
 // FreeRTOS tasks, notifications and semaphores on pthreads, a fake output port that records what the mixer
-// plays, a fake SD card (the numbers audio.c asks bsp_sd_get_info for), and a fwrite the tests can slow
-// down or fail (the linker wraps it: --wrap=fwrite).
+// plays, a fake SD card (the numbers audio.c asks bsp_sd_get_info for), and a write the tests can slow
+// down or fail (the linker wraps it: --wrap=write).
 #define _GNU_SOURCE
 #include <errno.h>
 #include <pthread.h>
@@ -249,17 +249,25 @@ void bsp_sd_get_info(bsp_sd_info_t *o)
 
 // ---- fwrite the tests can slow down or fail
 _Atomic int g_write_delay_ms, g_write_fail;
-size_t __real_fwrite(const void *p, size_t s, size_t n, FILE *f);
-size_t __wrap_fwrite(const void *p, size_t s, size_t n, FILE *f)
+ssize_t __real_write(int fd, const void *p, size_t n);
+ssize_t __wrap_write(int fd, const void *p, size_t n)
 {
-    if (g_write_fail && s * n > 100) {
-        return 0;                   // the header's 44 bytes still go through
+    if (g_write_fail && n > 100) {
+        return -1;                  // the header's 44 bytes still go through
     }
-    if (g_write_delay_ms && s * n > 100) {
+    if (g_write_delay_ms && n > 100) {
         usleep((useconds_t)g_write_delay_ms * 1000);
     }
-    size_t r = __real_fwrite(p, s, n, f);
-    uint64_t b = (uint64_t)s * r;
+    ssize_t r = __real_write(fd, p, n);
+    uint64_t b = r > 0 ? (uint64_t)r : 0;
     g_sd_free = g_sd_free > b ? g_sd_free - b : 0;
     return r;
+}
+
+// ---- task priorities: the mixer's boosting of the writer is counted
+_Atomic int g_prio_sets, g_prio_now = -1;
+void vTaskPrioritySet(TaskHandle_t t, UBaseType_t prio)
+{
+    g_prio_sets++;
+    g_prio_now = (int)prio;
 }
