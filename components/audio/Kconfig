@@ -129,7 +129,7 @@ config SOLANA_AUDIO_REC_LIFT_PRIO
     help
         While the ring is three quarters full the mixer lifts the writer to
         this priority (never to the mixer's own) and sets it back when the
-        ring is down to a quarter. 4 is the priority of LVGL and the OS task:
+        ring is down to half. 4 is the priority of LVGL and the OS task:
         the three share the CPU in turn, so the writer catches up without
         freezing the screen. Above 4 the writer starves them (a badge showed
         screen stalls of 600 ms and the app watchdog firing at 5). Set it
