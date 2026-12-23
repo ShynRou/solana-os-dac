@@ -1053,18 +1053,19 @@ static const char *reason_name(int reason)
     case AUD_REC_STOP_USER: return "user";
     case AUD_REC_STOP_CARD_FULL: return "card_full";
     case AUD_REC_STOP_IO_ERROR: return "io_error";
-    case AUD_REC_STOP_STALLED: return "stalled";
-    case AUD_REC_STOP_SIZE: return "size";
+    case AUD_REC_STOP_CLIP_FULL: return "clip_full";
     default: return NULL;
     }
 }
 
 static int push_rec_status(lua_State *L, const audio_record_status_t *st)
 {
-    lua_createtable(L, 0, 14);
+    lua_createtable(L, 0, 12);
 #define SETI(k, v) (lua_pushinteger(L, (lua_Integer)(v)), lua_setfield(L, -2, k))
     lua_pushboolean(L, st->active);
     lua_setfield(L, -2, "active");
+    lua_pushboolean(L, st->saving);
+    lua_setfield(L, -2, "saving");
     const char *why = reason_name(st->reason);
     if (why) {
         lua_pushstring(L, why);
@@ -1074,17 +1075,16 @@ static int push_rec_status(lua_State *L, const audio_record_status_t *st)
     SETI("rate", st->rate);
     SETI("bytes", st->bytes);
     SETI("ms", st->ms);
-    SETI("dropped_blocks", st->dropped_blocks);
-    SETI("stalls", st->stalls);
-    SETI("stall_ms", st->stall_ms);
-    SETI("ring_used", st->ring_used_pct);
-    SETI("card_used", st->card_used_pct);
+    SETI("max_ms", st->max_ms);
+    SETI("clip_used", st->clip_used_pct);
+    SETI("saved", st->saved_pct);
 #undef SETI
     return 1;
 }
 
-// audio.record_start(name, {channels=1|2, priority="recording"|"playback", limit=90, ring_kb=, replace=prefix})
-//   -> true, or nil and why. name: a file in the app's rec/ folder on the card (needs "files" as well as
+// audio.record_start(name, {channels=1|2, limit=90, max_ms=, replace=prefix}) -> true, or nil and why. The recording is
+//   kept in RAM (as long as the free PSRAM allows, in 5 s steps: record_status().max_ms) and saved when it ends.
+//   priority= and ring_kb= are accepted and ignored (older apps). name: a file in the app's rec/ folder on the card (needs "files" as well as
 //   "audio"). Any file there called name, or starting with replace, is deleted first.
 static int l_record_start(lua_State *L)
 {
@@ -1103,17 +1103,8 @@ static int l_record_start(lua_State *L)
         luaL_argcheck(L, o.channels >= 0 && o.channels <= 2, 2, "channels is 1 or 2");
         o.limit_pct = (int)fnum(L, 2, "limit", 0);
         luaL_argcheck(L, o.limit_pct >= 0 && o.limit_pct <= 100, 2, "limit is a percent of the card, 1 to 100");
-        o.ring_kb = (int)fnum(L, 2, "ring_kb", 0);
-        lua_getfield(L, 2, "priority");
-        if (!lua_isnil(L, -1)) {
-            const char *p = luaL_checkstring(L, -1);
-            if (!strcmp(p, "playback")) {
-                o.priority = AUDIO_REC_PRIO_PLAYBACK;
-            } else if (strcmp(p, "recording")) {
-                luaL_argerror(L, 2, "priority is \"recording\" or \"playback\"");
-            }
-        }
-        lua_pop(L, 1);
+        o.max_ms = (int)fnum(L, 2, "max_ms", 0);
+        luaL_argcheck(L, o.max_ms == 0 || o.max_ms >= AUD_REC_STEP_MS, 2, "max_ms is 5000 or more");
         lua_getfield(L, 2, "replace");
         if (!lua_isnil(L, -1)) {
             size_t rlen;
@@ -1131,14 +1122,14 @@ static int l_record_start(lua_State *L)
     // The old recording goes first (its space is free for the new one). Not while one is running: that file is open.
     audio_record_status_t cur;
     audio_record_status(&cur);
-    if (cur.active) {
-        return fail(L, AUD_ERR_STATE, "recording");
+    if (cur.active || cur.saving) {
+        return fail(L, AUD_ERR_STATE, cur.active ? "recording" : "saving");
     }
     lh_files_rec_replace(s, name, replace);
     return push_rc(L, audio_record_start(path, &o));
 }
 
-// audio.record_stop() -> the final status (the file is closed), or nil and why
+// audio.record_stop() -> the status (saving = true: the file is written in the background), or nil and why
 static int l_record_stop(lua_State *L)
 {
     LIVE();
@@ -1152,8 +1143,9 @@ static int l_record_stop(lua_State *L)
     return push_rec_status(L, &st);
 }
 
-// audio.record_status() -> {active, reason, channels, rate, bytes, ms, dropped_blocks, stalls, stall_ms, ring_used, card_used}
-//   reason (when not active): "user", "card_full", "io_error", "stalled" or "size"
+// audio.record_status() -> {active, saving, reason, channels, rate, bytes, ms, max_ms, clip_used, saved}
+//   reason (when not active): "user", "io_error" or "clip_full"; saving: the clip is being written to the file
+//   (saved is how many % are); a new recording can start once it is done
 static int l_record_status(lua_State *L)
 {
     LIVE();

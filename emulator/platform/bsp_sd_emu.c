@@ -196,9 +196,3 @@ struct dirent *emu_readdir(DIR *d)
     }
     return de;
 }
-
-// Single-block writes are a badge-only SPI path; the emulator's card is a RAM file system.
-static bool s_single_emu;
-void bsp_sd_single_block_writes(bool on) { s_single_emu = on; }
-bool bsp_sd_single_block_writes_get(void) { return s_single_emu; }
-void bsp_sd_write_stats(bsp_sd_wstats_t *out) { memset(out, 0, sizeof(*out)); }

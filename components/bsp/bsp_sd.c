@@ -38,9 +38,6 @@
 #include "esp_log.h"
 #include "bsp.h"
 #include "bsp_bus.h"
-#include "sd_pkt.h"
-#include "esp_timer.h"
-#include "freertos/task.h"
 
 static const char *TAG = "bsp_sd";
 
@@ -208,204 +205,8 @@ static esp_err_t sd_command(int slot, sdmmc_command_t *cmd)
     return err;
 }
 
-// ---------------------------------------------------------------------------
-// Single-block writes that do not wait for the card (bsp_sd_single_block_writes).
-//
-// sdspi's write holds the SPI bus, and so keeps the screen off it, for the whole command: every block's
-// programming time (a card can take 100s of ms now and then to erase or clean up) and the stop token's. Here a
-// write is split into one CMD24 per block. A block is sent, the card is deselected and the bus given back at once;
-// the card goes on programming on its own. The next block (or any other command) first looks whether the card is
-// ready: if not, it lets the bus go, naps (a timer, no spinning, no bus) and looks again, so the wait is the writer's own time and the
-// screen runs in between. Costs: a single-block write is slower on many cards and wears them faster than a
-// multi-block one; the data CRC is always sent (the card ignores it when its CRC checking is off).
-// Off by default; the console's `sd single on|off` and CONFIG_SOLANA_BSP_SD_SINGLE_BLOCK switch it.
-
-#define SB_TIMEOUT_MS       3000        // the card does not come ready in this long: the write fails
-
-#ifdef CONFIG_SOLANA_BSP_SD_SINGLE_BLOCK
-static bool s_single = true;
-#else
-static bool s_single;
-#endif
-static bool s_busy_pending;             // a block was sent and the card may still be programming it
-static spi_device_handle_t s_fast;      // the card's clock speed, manual CS (s_raw is at 400 kHz)
-static bsp_sd_wstats_t s_wstats;
-static uint8_t s_cmd_buf[SDPKT_CMD_LEN] __attribute__((aligned(4)));     // internal RAM: the SPI DMA reads it
-static uint8_t s_data_buf[(SDPKT_DATA_LEN + 3) & ~3] __attribute__((aligned(4)));
-
-static esp_err_t fast_dev(void)
-{
-    if (s_fast) {
-        return ESP_OK;
-    }
-    int khz = s_card && s_card->real_freq_khz > 0 ? s_card->real_freq_khz : 20000;
-    spi_device_interface_config_t cfg = {
-        .clock_speed_hz = khz * 1000,
-        .mode = 0,
-        .spics_io_num = -1,
-        .queue_size = 1,
-    };
-    return spi_bus_add_device(BOARD_SPI_HOST, &cfg, &s_fast);
-}
-
-static void fast_xfer(uint8_t *buf, int len)
-{
-    spi_transaction_t t = { .length = (size_t)len * 8, .tx_buffer = buf, .rx_buffer = buf };
-    spi_device_polling_transmit(s_fast, &t);
-}
-
-static void sb_deselect(void)
-{
-    gpio_set_level(BOARD_SD_CS, 1);
-    uint8_t ff = 0xFF;                  // eight clocks with CS high let the card let go of MISO
-    fast_xfer(&ff, 1);
-}
-
-// One look at the busy line, with the bus held (bsp_lcd_hold) and CS low: the card is ready once it has let go of
-// MISO (two non-zero bytes, as sdspi does). Two bytes of clock, about 10 us.
-static bool sb_card_ready_now(void)
-{
-    uint8_t b[2] = { 0xFF, 0xFF };
-    fast_xfer(&b[0], 1);
-    fast_xfer(&b[1], 1);
-    return b[0] != 0 && b[1] != 0;
-}
-
-// Sleeps `us` without the bus and without spinning: a one-shot esp_timer gives a semaphore (a task notification
-// would be shared with whoever else wakes this task).
-static SemaphoreHandle_t s_nap_sem;
-static esp_timer_handle_t s_nap_timer;
-
-static void nap_cb(void *arg)
-{
-    xSemaphoreGive(s_nap_sem);
-}
-
-static void sb_nap(int64_t us)
-{
-    if (!s_nap_timer) {
-        s_nap_sem = xSemaphoreCreateBinary();
-        const esp_timer_create_args_t args = { .callback = nap_cb, .name = "sd_nap" };
-        if (!s_nap_sem || esp_timer_create(&args, &s_nap_timer) != ESP_OK) {
-            s_nap_timer = NULL;
-            vTaskDelay(1);
-            return;
-        }
-    }
-    xSemaphoreTake(s_nap_sem, 0);       // a leftover from a nap that was cut short
-    esp_timer_start_once(s_nap_timer, (uint64_t)us);
-    xSemaphoreTake(s_nap_sem, 2);       // two ticks at most, whatever the timer does
-    esp_timer_stop(s_nap_timer);
-}
-
-// Returns with the bus held (bsp_lcd_hold) and the card selected and ready, or an error with the bus released.
-// A card that is still programming costs the bus one look of about 10 us; the wait itself is a nap with the bus
-// given back, 0.3 ms at first and up to 4 ms.
-static esp_err_t sb_select_ready(int timeout_ms)
-{
-    int64_t t0 = esp_timer_get_time();
-    int64_t nap = 300;
-    for (;;) {
-        bsp_lcd_hold();
-        gpio_set_level(BOARD_SD_CS, 0);
-        if (sb_card_ready_now()) {
-            return ESP_OK;
-        }
-        sb_deselect();
-        bsp_lcd_release();
-        s_wstats.defers++;
-        if (esp_timer_get_time() - t0 > (int64_t)timeout_ms * 1000) {
-            return ESP_ERR_TIMEOUT;
-        }
-        sb_nap(nap);
-        if (nap < 4000) {
-            nap *= 2;
-        }
-    }
-}
-
-static esp_err_t sb_write_block(uint32_t arg, const uint8_t *block)
-{
-    int64_t t0 = esp_timer_get_time();
-    esp_err_t err = sb_select_ready(SB_TIMEOUT_MS);
-    if (err != ESP_OK) {
-        return err;
-    }
-    int64_t waited = esp_timer_get_time() - t0;
-    if (waited > s_wstats.max_wait_us) {
-        s_wstats.max_wait_us = (uint32_t)waited;
-    }
-    spi_device_acquire_bus(s_fast, portMAX_DELAY);
-    sdpkt_cmd(s_cmd_buf, MMC_WRITE_BLOCK_SINGLE, arg);
-    fast_xfer(s_cmd_buf, SDPKT_CMD_LEN);
-    int r1 = sdpkt_r1(s_cmd_buf);
-    if (r1 != 0) {
-        err = r1 < 0 ? ESP_ERR_TIMEOUT : ESP_ERR_INVALID_RESPONSE;
-    } else {
-        sdpkt_data(s_data_buf, block);
-        fast_xfer(s_data_buf, SDPKT_DATA_LEN);
-        switch (sdpkt_data_response(s_data_buf[SDPKT_DATA_LEN - 1])) {
-        case 0: err = ESP_OK; break;
-        case 1: err = ESP_ERR_INVALID_CRC; break;
-        case 2: err = ESP_FAIL; break;
-        default: err = ESP_ERR_INVALID_RESPONSE; break;
-        }
-    }
-    sb_deselect();                      // not waiting for the card to finish programming
-    spi_device_release_bus(s_fast);
-    bsp_lcd_release();
-    s_busy_pending = err == ESP_OK;
-    s_wstats.blocks++;
-    return err;
-}
-
-static esp_err_t sd_write_single_blocks(sdmmc_command_t *cmd)
-{
-    if (cmd->blklen != SDPKT_BLOCK || !cmd->data || cmd->datalen % SDPKT_BLOCK) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    esp_err_t err = fast_dev();
-    bool sdhc = s_card && (s_card->ocr & SD_OCR_SDHC_CAP);
-    const uint8_t *p = cmd->data;
-    for (size_t i = 0; err == ESP_OK && i < cmd->datalen / SDPKT_BLOCK; i++) {
-        err = sb_write_block(sdhc ? cmd->arg + (uint32_t)i : cmd->arg + (uint32_t)i * SDPKT_BLOCK, p + i * SDPKT_BLOCK);
-    }
-    cmd->error = err;
-    memset(cmd->response, 0, sizeof(cmd->response));
-    return err;
-}
-
-void bsp_sd_single_block_writes(bool on)
-{
-    s_single = on;
-    memset(&s_wstats, 0, sizeof(s_wstats));
-}
-
-bool bsp_sd_single_block_writes_get(void)
-{
-    return s_single;
-}
-
-void bsp_sd_write_stats(bsp_sd_wstats_t *out)
-{
-    *out = s_wstats;
-}
-
 static esp_err_t sd_do_transaction(int slot, sdmmc_command_t *cmd)
 {
-    if (s_single && s_card && (cmd->opcode == MMC_WRITE_BLOCK_SINGLE || cmd->opcode == MMC_WRITE_BLOCK_MULTIPLE)) {
-        return sd_write_single_blocks(cmd);
-    }
-    if (s_busy_pending && s_fast) {
-        // Another command while the card may still be programming the last block: wait for it first.
-        s_busy_pending = false;
-        esp_err_t err = sb_select_ready(SB_TIMEOUT_MS);
-        if (err != ESP_OK) {
-            return err;
-        }
-        sb_deselect();
-        bsp_lcd_release();
-    }
     bsp_lcd_hold();                     // never mid-flush: see bsp_bus.h
     esp_err_t err = sd_command(slot, cmd);
     bsp_lcd_release();
@@ -495,7 +296,6 @@ esp_err_t bsp_sd_unmount(void)
     if (s_card) {
         err = esp_vfs_fat_sdcard_unmount(BSP_SD_MOUNT, s_card);
         s_card = NULL;
-        s_busy_pending = false;
         park_card();
     }
     s_state = BSP_SD_NOT_MOUNTED;

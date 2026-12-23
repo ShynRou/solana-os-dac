@@ -1,4 +1,4 @@
-// End-to-end tests of the recording service (audio.c) on the host: the real mixer task, writer task, ring,
+// End-to-end tests of the recording service (audio.c) on the host: the real mixer task, clip, writer task,
 // file and card limit, over rec/fake_rt.c's threads, output port, SD card and slow or failing writes.
 //
 //   make -C components/audio/host rectest        (also rectest-tsan)
@@ -20,6 +20,8 @@ static const char *s_test;
 } while (0)
 
 #define BLOCK 256
+// Free PSRAM at which a clip is 5 s: the OS reserve (512 KB), the headroom (1024 KB) and 5 s of stereo (640 000 B) plus change.
+#define SMALL_PSRAM ((512u + 1024u) * 1024u + 700000u)
 
 static void wait_blocks(size_t n)
 {
@@ -29,15 +31,15 @@ static void wait_blocks(size_t n)
     }
 }
 
-// audio_record_stop does not wait for the writer: wait here until it has closed the file (status then frees the ring).
+// audio_record_stop does not wait for the save: wait here until the writer has closed the file (status then frees the clip).
 static int stop_wait(audio_record_status_t *out)
 {
     audio_record_status_t tmp;
     int rc = audio_record_stop(out ? out : &tmp);
-    for (int i = 0; i < 5000; i++) {
+    for (int i = 0; i < 20000; i++) {
         audio_record_status_t s;
         audio_record_status(&s);
-        if (!s.ring_bytes) {
+        if (!s.active && !s.saving) {
             if (out) {
                 *out = s;
             }
@@ -58,7 +60,7 @@ static void reset(void)
     g_sd_free = 80ull << 20;
     g_sd_state = BSP_SD_MOUNTED;
     g_write_delay_ms = g_write_fail = 0;
-    g_psram_free = 8u << 20;
+    g_psram_free = SMALL_PSRAM;
     g_port_us = 2000;
 }
 
@@ -155,12 +157,18 @@ static void test_basic_stereo(void)
     audio_record_status_t st;
     CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
     audio_record_status(&st);
-    CHECK(st.active && st.channels == 2 && st.rate == 32000, "active stereo 32 kHz");
+    CHECK(st.active && !st.saving && st.channels == 2 && st.rate == 32000, "active stereo 32 kHz");
+    CHECK(st.max_ms == 5000, "the clip is 5 s: 700 KB over reserve and headroom (%u ms)", st.max_ms);
     CHECK(audio_record_start(path, NULL) == AUD_ERR_STATE, "a second start while recording is refused");
     wait_blocks(300);
-    CHECK(stop_wait(&st) == AUD_OK && !st.active && st.reason == AUD_REC_STOP_USER, "stop: reason user (%d)", st.reason);
+    audio_record_status(&st);
+    CHECK(st.active && st.bytes >= 290 * BLOCK * 4 && st.clip_used_pct > 40 && st.clip_used_pct < 60, "clip filling (%u B, %u %%)", st.bytes, st.clip_used_pct);
+    g_write_delay_ms = 20;
+    CHECK(stop_wait(NULL) == AUD_OK, "stop");
     CHECK(stop_wait(&st) == AUD_OK, "stop again is harmless");
-    audio_release();                                            // the mixer stops, so g_played holds still
+    CHECK(!st.active && !st.saving && st.reason == AUD_REC_STOP_USER && st.saved_pct == 100, "saved, reason user (%d)", st.reason);
+    g_write_delay_ms = 0;
+    audio_release();
     wavfile_t w = load_wav(path);
     CHECK(w.header_ok && w.ch == 2 && w.rate == 32000, "a valid stereo 32 kHz header");
     CHECK(w.len == st.bytes && w.data_field == w.len && w.riff == w.len + 36, "header sizes match the data (%zu bytes, data %u, riff %u)",
@@ -170,7 +178,6 @@ static void test_basic_stereo(void)
     CHECK(at >= 0, "the file is the mixer's output");
     CHECK(at >= 0 && (size_t)at * BLOCK * 4 + w.len <= g_played_frames * 4 &&
           !memcmp(g_played + (size_t)at * BLOCK * 2, w.d, w.len), "every byte equals what the headphones got, no gaps (starts at block %ld)", at);
-    CHECK(st.dropped_blocks == 0, "nothing dropped");
     free(w.d - 44);
 }
 
@@ -184,6 +191,8 @@ static void test_mono(void)
     CHECK(audio_record_start(path, &o) == AUD_OK, "start mono");
     wait_blocks(120);
     audio_record_status_t st;
+    audio_record_status(&st);
+    CHECK(st.max_ms == 10000, "mono doubles the length (%u ms)", st.max_ms);
     stop_wait(&st);
     audio_release();
     wavfile_t w = load_wav(path);
@@ -194,116 +203,106 @@ static void test_mono(void)
     free(w.d - 44);
 }
 
-static void test_recording_priority_stalls_but_keeps_everything(void)
+static void test_clip_full_ends_and_saves(void)
 {
     reset();
-    const char *path = "/tmp/rec_prio_rec.wav";
+    const char *path = "/tmp/rec_full_clip.wav";
     unlink(path);
     tone();
-    g_write_delay_ms = 25;      // 8 KB per 25 ms is slower than the mixer makes it (2 ms per KB at this pace)
-    audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_RECORDING, .ring_kb = 16 };
-    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
-    wait_blocks(400);
     audio_record_status_t st;
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
+    bool ended = wait_inactive(&st, 15000);
+    CHECK(ended && st.reason == AUD_REC_STOP_CLIP_FULL, "the clip filled and the recording ended by itself (reason %d)", st.reason);
     stop_wait(&st);
-    audio_release();
+    CHECK(st.reason == AUD_REC_STOP_CLIP_FULL && st.ms >= 4990 && st.ms <= 5000, "5 s recorded (%u ms)", st.ms);
     wavfile_t w = load_wav(path);
-    long at = find_start(&w, 2);
-    CHECK(st.stalls > 0 && st.stall_ms > 0, "the mixer had to wait (%u stalls, %u ms)", st.stalls, st.stall_ms);
-    CHECK(st.dropped_blocks == 0, "recording first drops nothing");
-    CHECK(at >= 0 && !memcmp(g_played + (size_t)at * BLOCK * 2, w.d, w.len), "the file is complete and gap free (%zu blocks)", w.len / (BLOCK * 4));
-    CHECK(w.len >= 390 * BLOCK * 4, "all of the 400 blocks are in it (%zu)", w.len / (BLOCK * 4));
+    CHECK(w.header_ok && w.len == st.bytes && w.len == 625u * BLOCK * 4 && w.data_field == w.len, "the file holds the whole clip (%zu B)", w.len);
+    free(w.d - 44);
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "a new recording can start afterwards");
+    stop_wait(&st);
+}
+
+static void test_length_follows_free_ram(void)
+{
+    reset();
+    tone();
+    audio_record_status_t st;
+    const char *path = "/tmp/rec_len.wav";
+    struct { size_t extra; uint32_t ms; } t[] = { { 639999, 0 }, { 640000, 5000 }, { 1279999, 5000 }, { 1280000, 10000 }, { 3 << 20, 20000 } };
+    for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+        g_psram_free = (512u + 1024u) * 1024u + t[i].extra;
+        int rc = audio_record_start(path, NULL);
+        if (!t[i].ms) {
+            CHECK(rc == AUD_ERR_NOMEM, "under 5 s of room: no recording (%d)", rc);
+            continue;
+        }
+        CHECK(rc == AUD_OK, "start with %zu B over the headroom", t[i].extra);
+        audio_record_status(&st);
+        CHECK(st.max_ms == t[i].ms, "%zu B over: %u ms (want %u)", t[i].extra, st.max_ms, t[i].ms);
+        stop_wait(&st);
+    }
+    g_psram_free = 64u << 20;
+    audio_record_opts_t o = { .max_ms = 12000 };
+    CHECK(audio_record_start(path, &o) == AUD_OK, "start with a max");
+    audio_record_status(&st);
+    CHECK(st.max_ms == 10000, "the app's max is rounded to 5 s steps (%u)", st.max_ms);
+    stop_wait(&st);
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "start with plenty of RAM");
+    audio_record_status(&st);
+    CHECK(st.max_ms == 300000, "the longest clip is the Kconfig cap (%u)", st.max_ms);
+    stop_wait(&st);
+    CHECK(audio_record_start(NULL, NULL) == AUD_ERR_ARG && audio_record_start("/tmp/x", &(audio_record_opts_t){ .channels = 3 }) == AUD_ERR_ARG &&
+          audio_record_start("/tmp/x", &(audio_record_opts_t){ .max_ms = 1000 }) == AUD_ERR_ARG, "bad arguments");
+}
+
+static void test_stop_does_not_wait_for_the_card(void)
+{
+    reset();
+    const char *path = "/tmp/rec_stopfast.wav";
+    unlink(path);
+    tone();
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
+    wait_blocks(300);
+    g_write_delay_ms = 60;
+    audio_record_status_t st;
+    int64_t t0 = esp_timer_get_time();
+    int rc = audio_record_stop(&st);
+    int64_t ms = (esp_timer_get_time() - t0) / 1000;
+    CHECK(rc == AUD_OK && !st.active, "stopped");
+    CHECK(ms < 50, "stop returned in %lld ms (a callback may not wait for the card)", (long long)ms);
+    audio_record_status(&st);
+    CHECK(st.saving && !st.active, "saving in the background");
+    CHECK(audio_record_start(path, NULL) == AUD_ERR_STATE, "no new recording while saving");
+    bool progressed = false;
+    for (int i = 0; i < 20000; i++) {
+        audio_record_status(&st);
+        progressed = progressed || (st.saving && st.saved_pct > 0 && st.saved_pct < 100);
+        if (!st.saving) {
+            break;
+        }
+        usleep(1000);
+    }
+    CHECK(progressed, "saved_pct was seen on its way");
+    CHECK(!st.saving && st.saved_pct == 100 && st.reason == AUD_REC_STOP_USER, "done (reason %d)", st.reason);
+    g_write_delay_ms = 0;
+    wavfile_t w = load_wav(path);
+    CHECK(w.header_ok && w.data_field == w.len && w.len >= 290 * BLOCK * 4, "the file is whole (%zu blocks)", w.len / (BLOCK * 4));
     free(w.d - 44);
 }
 
-static void test_playback_priority_never_waits(void)
-{
-    reset();
-    const char *path = "/tmp/rec_prio_play.wav";
-    unlink(path);
-    tone();
-    g_write_delay_ms = 25;
-    audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_PLAYBACK, .ring_kb = 16 };
-    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
-    size_t from = port_played_frames();
-    wait_blocks(400);
-    audio_record_status_t st;
-    size_t played = (port_played_frames() - from) / BLOCK;
-    stop_wait(&st);
-    audio_release();
-    wavfile_t w = load_wav(path);
-    CHECK(st.stalls == 0 && st.stall_ms == 0, "playback first never waits");
-    CHECK(st.dropped_blocks > 20, "blocks were left out of the file (%u)", st.dropped_blocks);
-    // The file keeps the time of the music: every block is the played one or silence, in step, up to the end.
-    size_t blocks = w.len / (BLOCK * 4);
-    long at = -1;
-    for (size_t b = 0; b + 1 < g_played_frames / BLOCK && at < 0; b++) {
-        if (!memcmp(g_played + b * BLOCK * 2, w.d, BLOCK * 4)) {
-            at = (long)b;
-        }
-    }
-    size_t silent = 0;
-    bool aligned = at >= 0;
-    for (size_t i = 0; i < blocks && aligned; i++) {
-        const uint8_t *fb = w.d + i * BLOCK * 4;
-        const uint8_t *pb = (const uint8_t *)(g_played + ((size_t)at + i) * BLOCK * 2);
-        bool zero = true;
-        for (size_t k = 0; k < BLOCK * 4 && zero; k++) {
-            zero = fb[k] == 0;
-        }
-        if (zero) {
-            silent++;
-        } else if (memcmp(fb, pb, BLOCK * 4)) {
-            aligned = false;
-        }
-    }
-    CHECK(aligned, "recorded blocks are in step with the music");
-    CHECK(silent >= st.dropped_blocks - 2 && silent <= st.dropped_blocks + 2, "silent blocks %zu match dropped %u", silent, st.dropped_blocks);
-    CHECK(blocks + 8 >= played && blocks <= played + 8, "the file is as long as the music: %zu of %zu blocks", blocks, played);
-    free(w.d - 44);
-}
-
-static void test_small_paced_writes_keep_up(void)
+static void test_save_is_paced_in_small_writes(void)
 {
     reset();
     const char *path = "/tmp/rec_paced.wav";
     unlink(path);
     tone();
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
+    wait_blocks(200);
     g_write_calls = g_write_max = 0;
-    audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_RECORDING };
-    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
-    wait_blocks(300);
     audio_record_status_t st;
     stop_wait(&st);
-    audio_release();
-    wavfile_t w = load_wav(path);
-    long at = find_start(&w, 2);
-    CHECK(g_write_max <= 4096 && g_write_calls > (int)(w.len / 4096) - 4, "writes of at most 4 KB (largest %d B, %d calls for %zu KB)", g_write_max, g_write_calls, w.len / 1024);
-    CHECK(st.stalls == 0 && st.dropped_blocks == 0 && st.ring_used_pct == 0, "the pacing kept up: no waits (%u), no gaps (%u)", st.stalls, st.dropped_blocks);
-    CHECK(at >= 0 && !memcmp(g_played + (size_t)at * BLOCK * 2, w.d, w.len) && w.len >= 290 * BLOCK * 4, "and the file is complete (%zu blocks)", w.len / (BLOCK * 4));
-    free(w.d - 44);
-}
-
-static void test_recording_uses_single_block_writes_and_puts_the_card_back(void)
-{
-    reset();
-    const char *path = "/tmp/rec_single.wav";
-    unlink(path);
-    tone();
-    g_single_on = 1;                                            // the card was in single-block mode already
-    g_single_sets = 0;
-    CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
-    CHECK(g_single_on == 1 && g_single_sets == 1, "turned on for the recording (sets %d)", g_single_sets);
-    wait_blocks(50);
-    stop_wait(NULL);
-    CHECK(g_single_on == 1 && g_single_sets == 2, "and put back to how it was (%d)", g_single_on);
-    g_single_on = 0;
-    CHECK(audio_record_start(path, NULL) == AUD_OK, "start again");
-    CHECK(g_single_on == 1, "on");
-    wait_blocks(50);
-    stop_wait(NULL);
-    CHECK(g_single_on == 0, "off again after the recording");
-    audio_release();
+    CHECK(g_write_max > 0 && g_write_max <= 8192, "writes of at most 8 KB (largest %d B)", g_write_max);
+    CHECK(g_write_calls >= (int)(st.bytes / 8192), "in as many writes as that needs (%d for %u KB)", g_write_calls, st.bytes / 1024);
 }
 
 static void test_card_limit(void)
@@ -313,21 +312,17 @@ static void test_card_limit(void)
     unlink(path);
     tone();
     g_sd_total = 20ull << 20;
-    g_sd_free = 1ull << 20;                                     // 95 % used already
+    g_sd_free = 1ull << 20;
     CHECK(audio_record_start(path, NULL) == AUD_ERR_CARDFULL, "no start on a card that is over the limit");
     CHECK(access(path, F_OK) != 0, "and no file made");
+    g_psram_free = 64u << 20;
     g_sd_free = (uint64_t)(4.5 * (1 << 20));                    // 77.5 % used: 90 % comes after 2.5 MB
-    CHECK(audio_record_start(path, NULL) == AUD_OK, "start at 77 %%");
     audio_record_status_t st;
-    bool stopped = wait_inactive(&st, 15000);
-    CHECK(stopped && st.reason == AUD_REC_STOP_CARD_FULL, "stopped by itself, card full (reason %d)", st.reason);
-    CHECK(st.card_used_pct >= 90, "the status shows the card at %u %%", st.card_used_pct);
+    CHECK(audio_record_start(path, NULL) == AUD_OK, "start at 77 %%");
+    audio_record_status(&st);
+    CHECK(st.max_ms == 20000, "the clip is what fits to the limit (%u ms)", st.max_ms);
     stop_wait(&st);
-    wavfile_t w = load_wav(path);
-    CHECK(w.header_ok && w.len == w.data_field && w.riff == w.len + 36 && w.len > 2u << 20 && g_sd_free > 0,
-          "a valid file of %zu KB; the card was not run full (free %llu KB)", w.len / 1024, (unsigned long long)(g_sd_free / 1024));
-    free(w.d - 44);
-    g_sd_free = 5ull << 20;                                     // 75 % used, a stricter limit of 70
+    g_sd_free = 5ull << 20;
     audio_record_opts_t o = { .limit_pct = 70 };
     CHECK(audio_record_start(path, &o) == AUD_ERR_CARDFULL, "a limit of 70 %% refuses a card at 75 %%");
     g_sd_state = BSP_SD_NO_CARD;
@@ -344,35 +339,15 @@ static void test_write_error(void)
     wait_blocks(60);
     g_write_fail = 1;
     audio_record_status_t st;
-    bool stopped = wait_inactive(&st, 5000);
-    CHECK(stopped && st.reason == AUD_REC_STOP_IO_ERROR, "a failed write ends it (reason %d)", st.reason);
     stop_wait(&st);
+    CHECK(st.reason == AUD_REC_STOP_IO_ERROR, "a failed save is reported as an I/O error (reason %d)", st.reason);
     g_write_fail = 0;
     CHECK(audio_record_start(path, NULL) == AUD_OK, "a new recording can start afterwards");
     wait_blocks(40);
     stop_wait(&st);
     wavfile_t w = load_wav(path);
-    CHECK(w.header_ok && w.len > 0, "and it is a good file");
+    CHECK(st.reason == AUD_REC_STOP_USER && w.header_ok && w.len > 0, "and it is a good file");
     free(w.d - 44);
-}
-
-static void test_stalled_card_gives_up(void)
-{
-    reset();
-    const char *path = "/tmp/rec_stall.wav";
-    unlink(path);
-    tone();
-    g_write_delay_ms = 1800;                                    // longer than AUDIO_REC_STALL_MS
-    audio_record_opts_t o = { .ring_kb = 16 };
-    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
-    audio_record_status_t st;
-    bool stopped = wait_inactive(&st, 15000);
-    CHECK(stopped && st.reason == AUD_REC_STOP_STALLED, "gave up on a card that took no data (reason %d)", st.reason);
-    size_t before = port_played_frames();
-    usleep(100 * 1000);
-    CHECK(port_played_frames() > before, "and the sound plays on");
-    g_write_delay_ms = 0;
-    stop_wait(&st);
 }
 
 static void test_release_finishes_the_file(void)
@@ -383,102 +358,23 @@ static void test_release_finishes_the_file(void)
     tone();
     CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
     wait_blocks(150);
-    audio_release();                                            // the app ends while recording
+    g_write_delay_ms = 5;
+    audio_release();                                            // the app ends while recording: the clip is saved first
+    g_write_delay_ms = 0;
     wavfile_t w = load_wav(path);
     CHECK(w.header_ok && w.len > 100 * BLOCK * 4 && w.data_field == w.len && w.riff == w.len + 36, "the file is closed with its sizes (%zu blocks)", w.len / (BLOCK * 4));
     audio_record_status_t st;
     audio_record_status(&st);
-    CHECK(!st.active, "not active");
+    CHECK(!st.active && !st.saving, "not active");
     free(w.d - 44);
 }
 
-static void test_header_patched_while_recording(void)
-{
-    reset();
-    const char *path = "/tmp/rec_patch.wav";
-    unlink(path);
-    tone();
-    CHECK(audio_record_start(path, NULL) == AUD_OK, "start");
-    wait_blocks(10);
-    wavfile_t w0 = load_wav(path);
-    CHECK(w0.header_ok && w0.data_field == 0, "the header starts with a size of 0");
-    free(w0.d - 44);
-    g_port_us = 6000;                                           // 4.5 s: past the first patch
-    wait_blocks(750);
-    wavfile_t w = load_wav(path);                               // as a crash would leave it
-    CHECK(w.header_ok && w.data_field > 0 && w.riff == w.data_field + 36 && w.data_field <= w.len,
-          "mid-recording the header has been brought up to date (data %u of %zu)", w.data_field, w.len);
-    free(w.d - 44);
-    audio_record_status_t st;
-    stop_wait(&st);
-}
-
-static void test_no_memory(void)
+static void test_no_memory_for_a_clip(void)
 {
     reset();
     tone();
-    g_psram_free = 512u << 10;                                  // only the OS's reserve
-    CHECK(audio_record_start("/tmp/rec_nomem.wav", NULL) == AUD_ERR_NOMEM, "no PSRAM beyond the reserve: no recording");
-    g_psram_free = 512u << 10 | (200u << 10);                   // 200 KB over the reserve: a shorter ring
-    audio_record_status_t st;
-    CHECK(audio_record_start("/tmp/rec_nomem.wav", NULL) == AUD_OK, "a shorter ring is taken");
-    audio_record_status(&st);
-    CHECK(st.ring_bytes > 0 && st.ring_bytes <= 128u << 10, "ring of %u KB", st.ring_bytes / 1024);
-    stop_wait(&st);
-    CHECK(audio_record_start(NULL, NULL) == AUD_ERR_ARG && audio_record_start("/tmp/x", &(audio_record_opts_t){ .channels = 3 }) == AUD_ERR_ARG,
-          "bad arguments");
-}
-
-static void test_ring_absorbs_a_slow_card_and_the_writer_is_boosted(void)
-{
-    reset();
-    const char *path = "/tmp/rec_boost.wav";
-    unlink(path);
-    tone();
-    // The card takes 4 KB per 15 ms (273 KB/s, 164 KB/s while the writer is pacing itself under half a ring), the mixer makes 512 KB/s here: the ring fills past three quarters, but 256 KB hold
-    // the 400 blocks (400 KB) with some room, so neither mode has to give anything up.
-    g_write_delay_ms = 15;
-    g_prio_sets = 0;
-    g_prio_now = -1;
-    audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_RECORDING, .ring_kb = 256 };
-    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
-    wait_blocks(400);
-    int boosted_to = g_prio_now;
-    int sets = g_prio_sets;
-    audio_record_status_t st;
-    stop_wait(&st);
-    audio_release();
-    wavfile_t w = load_wav(path);
-    long at = find_start(&w, 2);
-    CHECK(sets > 0 && boosted_to == 4, "the writer was lifted when the ring passed three quarters (%d priority changes, now %d)", sets, boosted_to);
-    CHECK(st.stalls == 0 && st.dropped_blocks == 0, "the ring took it: no waiting (%u), no gaps (%u)", st.stalls, st.dropped_blocks);
-    CHECK(at >= 0 && !memcmp(g_played + (size_t)at * BLOCK * 2, w.d, w.len) && w.len >= 390 * BLOCK * 4, "and the file is complete (%zu blocks)", w.len / (BLOCK * 4));
-    free(w.d - 44);
-}
-
-static void test_stop_does_not_wait_for_the_card(void)
-{
-    reset();
-    const char *path = "/tmp/rec_stopfast.wav";
-    unlink(path);
-    tone();
-    g_write_delay_ms = 100;                                     // the card is slow: a backlog builds up
-    audio_record_opts_t o = { .priority = AUDIO_REC_PRIO_PLAYBACK, .ring_kb = 256 };
-    CHECK(audio_record_start(path, &o) == AUD_OK, "start");
-    wait_blocks(200);
-    audio_record_status_t st;
-    audio_record_status(&st);
-    int64_t t0 = esp_timer_get_time();
-    int rc = audio_record_stop(&st);
-    int64_t ms = (esp_timer_get_time() - t0) / 1000;
-    CHECK(rc == AUD_OK && !st.active, "stopped");
-    CHECK(ms < 50, "stop returned in %lld ms with the ring still to write (a callback may not wait for the card)", (long long)ms);
-    g_write_delay_ms = 0;
-    audio_record_status_t fin;
-    stop_wait(&fin);
-    wavfile_t w = load_wav(path);
-    CHECK(w.header_ok && w.data_field == w.len && w.len > 0, "and the file is closed whole afterwards (%zu blocks)", w.len / (BLOCK * 4));
-    free(w.d - 44);
+    g_psram_free = 512u << 10;
+    CHECK(audio_record_start("/tmp/rec_nomem.wav", NULL) == AUD_ERR_NOMEM, "no PSRAM beyond reserve and headroom: no recording");
 }
 
 #define RUN(t) do { s_test = #t; t(); } while (0)
@@ -490,18 +386,14 @@ int main(void)
     CHECK(audio_init(32000, 2) == AUD_OK, "init");
     RUN(test_basic_stereo);
     RUN(test_mono);
-    RUN(test_recording_priority_stalls_but_keeps_everything);
-    RUN(test_playback_priority_never_waits);
-    RUN(test_ring_absorbs_a_slow_card_and_the_writer_is_boosted);
+    RUN(test_clip_full_ends_and_saves);
+    RUN(test_length_follows_free_ram);
     RUN(test_stop_does_not_wait_for_the_card);
-    RUN(test_small_paced_writes_keep_up);
-    RUN(test_recording_uses_single_block_writes_and_puts_the_card_back);
+    RUN(test_save_is_paced_in_small_writes);
     RUN(test_card_limit);
     RUN(test_write_error);
-    RUN(test_stalled_card_gives_up);
     RUN(test_release_finishes_the_file);
-    RUN(test_header_patched_while_recording);
-    RUN(test_no_memory);
+    RUN(test_no_memory_for_a_clip);
     reset();
     printf("recording: %d checks passed, %d failed\n", s_pass, s_fail);
     return s_fail ? 1 : 0;

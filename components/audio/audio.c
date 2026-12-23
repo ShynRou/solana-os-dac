@@ -45,25 +45,12 @@
 #define CONFIG_SOLANA_AUDIO_DMA_BLOCKS  6
 #define CONFIG_SOLANA_AUDIO_TASK_PRIO   6
 #endif
-#ifndef CONFIG_SOLANA_AUDIO_REC_BUFFER_KB
-#define CONFIG_SOLANA_AUDIO_REC_BUFFER_KB     1024
-#define CONFIG_SOLANA_AUDIO_REC_WRITE_KB    4
+#ifndef CONFIG_SOLANA_AUDIO_REC_TASK_PRIO
 #define CONFIG_SOLANA_AUDIO_REC_TASK_PRIO   3
-#endif
-#ifndef CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO
-#define CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO  4
-#endif
-#ifndef CONFIG_SOLANA_AUDIO_REC_PAUSE_MS
-#define CONFIG_SOLANA_AUDIO_REC_PAUSE_MS    10
-#define CONFIG_SOLANA_AUDIO_REC_PACE_PCT    50
-#endif
-#ifdef CONFIG_SOLANA_AUDIO_REC_SINGLE_BLOCK
-#define REC_SINGLE_BLOCK 1          // a recording writes the card one block per command (bsp_sd_single_block_writes)
-#else
-#define REC_SINGLE_BLOCK 0
-#endif
-#ifndef CONFIG_SOLANA_AUDIO_REC_PATCH_S
-#define CONFIG_SOLANA_AUDIO_REC_PATCH_S     30
+#define CONFIG_SOLANA_AUDIO_REC_HEADROOM_KB 1024
+#define CONFIG_SOLANA_AUDIO_REC_MAX_S       300
+#define CONFIG_SOLANA_AUDIO_REC_SAVE_KB     8
+#define CONFIG_SOLANA_AUDIO_REC_SAVE_PAUSE_MS 5
 #endif
 
 static const char *TAG = "audio";
@@ -169,57 +156,43 @@ void audio_setting_set_muted(bool m)
 }
 
 // ---------------------------------------------------------------------------
-// Recording: the tap in the mixer task, the writer task and the file.
+// Recording: the tap in the mixer task, the clip in PSRAM, the writer task and the file.
 //
-// The mixer copies every rendered block into s_rec.ring (core/aud_rec.c) and
-// never touches the file. The writer task drains the ring in chunks and is
-// the only one that writes it (plain open/write, no stdio buffer in between,
-// in chunks that are whole sectors and clusters): header first (sizes 0),
-// patched every REC_PATCH_MS and at the end. The ring is big (1 MB by
-// default, 8 s of stereo) so a slow card, or a busy UI that keeps the writer
-// off the CPU, is absorbed; and when it is half full the mixer lifts the
-// writer's priority above LVGL until the ring is nearly empty again (rec_boost),
-// so the writer catches up instead of the mixer waiting or dropping blocks. Stopping is a handshake so nothing is freed
-// while a task still uses it: whoever ends the recording sets the reason and
-// s_rec_req; the mixer sees that at its next block, closes the ring and stops
-// tapping; the writer drains what is left, finishes the file and ends itself
-// (s_rec_wfin, s_rec_done); only then does rec_teardown_locked free the ring.
+// A recording is a clip kept in RAM (core/aud_rec.c): the mixer copies every rendered block into it and never
+// touches the card, so the card's stalls (it shares its SPI bus with the screen and a cheap one can hold it for
+// 100s of ms) cannot reach the sound or the screen while the music plays. When the recording ends, because the app
+// stopped it or the clip is full, the writer task saves the clip to the file in small paced chunks; the app sees
+// `saving` meanwhile. The clip's length is what the free PSRAM allows when the recording starts (less the OS's
+// reserve and a headroom for the app), in steps of 5 s. The writer is created at the start, so that the save
+// cannot fail for want of a task; it waits for the mixer to close the clip. Stopping is a handshake so nothing is
+// freed while a task still uses it: whoever ends the recording sets the reason and s_rec_req; the mixer sees that
+// at its next block, closes the clip and stops tapping; the writer saves it, closes the file and ends itself
+// (s_rec_wfin, s_rec_done); only then does rec_teardown_locked free the clip.
 
 #define REC_STACK           6144
 #define REC_MIN_KB          16
-#define REC_PATCH_MS        (CONFIG_SOLANA_AUDIO_REC_PATCH_S * 1000)   // the header's sizes are brought up to date this often (each is an fsync)
-#define REC_CARD_MS         1000        // the card's fullness is worked out this often (from the bytes written)
-#define REC_CARD_SYNC_MS    30000       // and measured again this often (the FAT's free count; nobody else may be writing)
-#define REC_PAUSE_MS        CONFIG_SOLANA_AUDIO_REC_PAUSE_MS    // the writer sleeps this long after each chunk while the ring is under the pace mark
-#define REC_HOUSE_MS        100
-#define REC_MIN_CHUNK       1024
 #define REC_POLL_MS         40
-#define REC_FINISH_WAIT_MS  10000
+#define REC_FINISH_WAIT_MS  60000       // a save in progress when the app ends is let finish this long
+#define REC_MIN_CHUNK       1024
 
 static struct {
-    aud_rec_t ring;
-    void *mem;                  // the ring (PSRAM); NULL: a recording holds nothing
+    aud_clip_t clip;
+    void *mem;                  // the clip (PSRAM); NULL: a recording holds nothing
     uint8_t *chunk;             // the writer's buffer (internal RAM)
     uint32_t chunk_bytes;
     int fd;                     // the file (-1: none)
     TaskHandle_t task;
-    bool boosted;               // the writer runs at boost_prio (the mixer decides, rec_boost)
-    int base_prio, boost_prio;
-    bool single_prev;           // the card's single-block mode before this recording turned it on
-    uint64_t card_total, card_free; // the card's size and free bytes when the recording started
     bool task_started;          // a writer exists whose s_rec_done is not taken yet
-    int channels, prio;
-    uint32_t limit_pct, rate;
+    int channels;
+    uint32_t rate, max_ms;
 } s_rec;
-static SemaphoreHandle_t s_rec_room;    // the writer gives it after each chunk: the mixer may be waiting
 static SemaphoreHandle_t s_rec_done;    // the writer gives it when its file is closed
-static atomic_bool s_rec_live;          // the mixer taps (set at start, cleared by the mixer when it closes the ring)
-static atomic_bool s_rec_req;           // the recording is over: close the ring
+static atomic_bool s_rec_live;          // the mixer taps (set at start, cleared by the mixer when it closes the clip)
+static atomic_bool s_rec_req;           // the recording is over: close the clip
 static atomic_bool s_rec_wfin;
+static atomic_bool s_rec_hurry;         // the app is ending: save without the pauses
 static atomic_int s_rec_reason;
-static atomic_uint s_rec_bytes, s_rec_stalls, s_rec_stall_ms, s_rec_card_pct;
-static atomic_uint s_rec_boosts;
-static uint32_t s_rec_underruns0;       // the output's underrun count when the recording started
+static atomic_uint s_rec_bytes, s_rec_saved, s_rec_total, s_rec_cap;   // recorded, saved, to save, the clip's size
 static bool s_rec_any, s_rec_stuck;
 
 // Ends the recording for `reason` (the first reason stays). Any task.
@@ -230,67 +203,20 @@ static void rec_halt(int reason)
     atomic_store(&s_rec_req, true);
 }
 
-// Lifts the writer above LVGL and the OS task while the ring is half full, back to its own priority when it is
-// nearly empty. Only the mixer calls it. The writer cannot do it itself: a task that is not running cannot raise
-// its own priority.
-static void rec_boost(bool on)
-{
-    if (on != s_rec.boosted && s_rec.boost_prio > s_rec.base_prio) {
-        vTaskPrioritySet(s_rec.task, (UBaseType_t)(on ? s_rec.boost_prio : s_rec.base_prio));
-        s_rec.boosted = on;
-        if (on) {
-            atomic_fetch_add(&s_rec_boosts, 1);
-        }
-    }
-}
-
 // The mixer, once per rendered block, with the block in s_buf.
 static void rec_tap(void)
 {
-    if (atomic_load(&s_rec_req)) {
-        aud_rec_close(&s_rec.ring);
-        atomic_store(&s_rec_live, false);
-        rec_boost(true);                        // the last of the ring goes to the card without waiting for the UI
-        return;
+    bool over = atomic_load(&s_rec_req);
+    if (!over) {
+        if (aud_clip_push(&s_rec.clip, s_buf)) {
+            atomic_store(&s_rec_bytes, (uint32_t)aud_clip_used(&s_rec.clip));
+            return;
+        }
+        rec_halt(AUD_REC_STOP_CLIP_FULL);       // no room for another block: the recording ends at its length
     }
-    if (aud_rec_push(&s_rec.ring, s_buf)) {
-        uint32_t used = aud_rec_used_slots(&s_rec.ring);
-        if (used * s_rec.ring.slot_bytes >= s_rec.chunk_bytes) {
-            xTaskNotifyGive(s_rec.task);
-        }
-        if (used * 4 >= s_rec.ring.slots * 3) {
-            rec_boost(true);                    // the writer is far behind: let it share the CPU with the UI
-        } else if (used * 2 <= s_rec.ring.slots) {
-            rec_boost(false);
-        }
-        return;
-    }
-    rec_boost(true);
-    if (s_rec.prio == AUD_REC_PRIO_PLAYBACK) {
-        aud_rec_gap(&s_rec.ring);               // playback first: this block is silence in the file
-        return;
-    }
-    // Recording first: wait for the writer to make room. A wait is at least a tick (the writer is below
-    // the mixer: a spin would starve it) and ends early when the writer gives a chunk back.
-    int64_t t0 = esp_timer_get_time();
-    atomic_fetch_add(&s_rec_stalls, 1);
-    for (;;) {
-        xTaskNotifyGive(s_rec.task);
-        xSemaphoreTake(s_rec_room, 1);
-        if (aud_rec_push(&s_rec.ring, s_buf)) {
-            break;
-        }
-        if (atomic_load(&s_rec_req)) {
-            break;                              // stopped while waiting: this block is not wanted
-        }
-        if (esp_timer_get_time() - t0 > (int64_t)AUDIO_REC_STALL_MS * 1000) {
-            ESP_LOGE(TAG, "recording: the card took no data for %d ms; stopped", AUDIO_REC_STALL_MS);
-            aud_rec_gap(&s_rec.ring);
-            rec_halt(AUD_REC_STOP_STALLED);
-            break;
-        }
-    }
-    atomic_fetch_add(&s_rec_stall_ms, (uint32_t)((esp_timer_get_time() - t0) / 1000));
+    aud_clip_close(&s_rec.clip);
+    atomic_store(&s_rec_live, false);
+    xTaskNotifyGive(s_rec.task);                // the writer takes it from here
 }
 
 static bool rec_write_all(int fd, const uint8_t *p, size_t n)
@@ -306,153 +232,51 @@ static bool rec_write_all(int fd, const uint8_t *p, size_t n)
     return true;
 }
 
-// Brings the header's sizes up to date and puts the data to the card, leaving the file position at the end.
-static bool rec_patch(int fd, uint32_t bytes)
-{
-    uint8_t h[AUD_REC_HEADER_BYTES];
-    aud_rec_wav_header(h, s_rec.rate, (uint32_t)s_rec.channels, bytes);
-    off_t end = lseek(fd, 0, SEEK_CUR);
-    bool ok = end >= 0 && lseek(fd, 0, SEEK_SET) == 0 && rec_write_all(fd, h, sizeof(h)) && lseek(fd, end, SEEK_SET) == end;
-    if (ok) {
-        fsync(fd);
-    }
-    return ok;
-}
-
-// Free bytes on the card as far as this recording knows: what it was at the last measure, less what was written
-// since. Costs nothing and takes no lock (asking the card's driver for usage can wait behind the writer's own I/O).
-static uint64_t rec_card_free(uint32_t bytes, uint32_t bytes_at_measure)
-{
-    uint64_t used = bytes - bytes_at_measure;
-    return s_rec.card_free > used ? s_rec.card_free - used : 0;
-}
-
-static int rec_card_pct(uint32_t bytes, uint32_t bytes_at_measure)
-{
-    if (!s_rec.card_total || s_rec.card_free > s_rec.card_total) {
-        return -1;
-    }
-    uint64_t free_ = rec_card_free(bytes, bytes_at_measure);
-    return (int)((s_rec.card_total - free_) * 100 / s_rec.card_total);
-}
-
+// The writer: waits for the clip to be closed, then writes the WAV (header with the real sizes, then the clip in
+// chunks with a short sleep after each, so the screen and the app get the CPU and the SPI bus between two writes).
 static void rec_writer(void *arg)
 {
     int fd = s_rec.fd;
-    uint32_t bytes = 0, patched = 0, measured_at = 0;
-    bool dead = false;                          // not writing any more (a failure, or the size limit): the ring is drained and dropped
-    int64_t last_patch = esp_timer_get_time(), last_card = 0, last_sync = last_patch;
-    int64_t worst_us = 0;                       // the longest single write, for the log
-    uint32_t peak = 0;                          // the fullest the ring got, in slots
-    int64_t last_house = last_patch;            // the header, the card limit: looked at between chunks at least this often
-    for (;;) {
-        // Sleep until a chunk is ready, unless one already is (the ring may be backed up and never go quiet).
-        if (!atomic_load(&s_rec.ring.closed) && aud_rec_used_slots(&s_rec.ring) * s_rec.ring.slot_bytes < s_rec.chunk_bytes) {
-            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(REC_POLL_MS));
+    while (!aud_clip_closed(&s_rec.clip)) {
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(REC_POLL_MS));
+    }
+    size_t total = aud_clip_used(&s_rec.clip);
+    if (total > AUD_REC_MAX_BYTES) {
+        total = AUD_REC_MAX_BYTES;
+    }
+    atomic_store(&s_rec_total, (uint32_t)total);
+    int64_t t0 = esp_timer_get_time();
+    int64_t worst_us = 0;
+    uint8_t h[AUD_REC_HEADER_BYTES];
+    aud_rec_wav_header(h, s_rec.rate, (uint32_t)s_rec.channels, (uint32_t)total);
+    bool ok = rec_write_all(fd, h, sizeof(h));
+    size_t done = 0;
+    while (ok && done < total) {
+        size_t n = total - done < s_rec.chunk_bytes ? total - done : s_rec.chunk_bytes;
+        memcpy(s_rec.chunk, aud_clip_data(&s_rec.clip) + done, n);      // PSRAM to internal RAM: the SPI DMA reads that
+        int64_t w0 = esp_timer_get_time();
+        ok = rec_write_all(fd, s_rec.chunk, n);
+        int64_t took = esp_timer_get_time() - w0;
+        if (took > worst_us) {
+            worst_us = took;
         }
-        bool closed = atomic_load(&s_rec.ring.closed);
-        for (;;) {
-            uint32_t used_slots = aud_rec_used_slots(&s_rec.ring);
-            if (used_slots > peak) {
-                peak = used_slots;
-            }
-            uint32_t used = used_slots * s_rec.ring.slot_bytes;
-            if (used < s_rec.chunk_bytes && !closed) {
-                break;                          // a whole chunk at a time, until the end
-            }
-            size_t n = aud_rec_pull(&s_rec.ring, s_rec.chunk, s_rec.chunk_bytes);
-            if (!n) {
-                break;
-            }
-            if (!dead) {
-                size_t frame = 2 * (size_t)s_rec.channels;
-                if ((uint64_t)bytes + n > AUD_REC_MAX_BYTES) {
-                    n = (AUD_REC_MAX_BYTES - bytes) / frame * frame;
-                    rec_halt(AUD_REC_STOP_SIZE);
-                    dead = true;                // this last piece is written, then no more
-                }
-                int64_t w0 = esp_timer_get_time();
-                bool ok = !n || rec_write_all(fd, s_rec.chunk, n);
-                int64_t took = esp_timer_get_time() - w0;
-                if (took > worst_us) {
-                    worst_us = took;
-                }
-                if (!ok) {
-                    ESP_LOGE(TAG, "recording: write failed after %u bytes", (unsigned)bytes);
-                    rec_halt(AUD_REC_STOP_IO_ERROR);
-                    dead = true;
-                } else {
-                    bytes += (uint32_t)n;
-                    atomic_store(&s_rec_bytes, bytes);
-                }
-            }
-            xSemaphoreGive(s_rec_room);
-            // Paced: a short sleep after each small write lets the screen and the app have the CPU (and the
-            // SPI bus) between two of them. Only while the ring is under the pace mark: past it the writer goes
-            // back to back, and at the end it drains flat out.
-            if (REC_PAUSE_MS > 0 && !closed && !atomic_load(&s_rec_req) &&
-                aud_rec_used_slots(&s_rec.ring) * 100 < s_rec.ring.slots * (uint32_t)CONFIG_SOLANA_AUDIO_REC_PACE_PCT) {
-                vTaskDelay(pdMS_TO_TICKS(REC_PAUSE_MS) ? pdMS_TO_TICKS(REC_PAUSE_MS) : 1);
-                closed = atomic_load(&s_rec.ring.closed);
-            }
-            if (esp_timer_get_time() - last_house >= REC_HOUSE_MS * 1000) {
-                break;                          // a ring that stays busy must not starve the header and the card checks
-            }
-        }
-        if (aud_rec_finished(&s_rec.ring)) {
-            break;
-        }
-        int64_t now = esp_timer_get_time();
-        last_house = now;
-        if (!dead && bytes != patched && now - last_patch >= (int64_t)REC_PATCH_MS * 1000) {
-            if (rec_patch(fd, bytes)) {
-                patched = bytes;
-                last_patch = esp_timer_get_time();
-            } else {
-                rec_halt(AUD_REC_STOP_IO_ERROR);
-                dead = true;
-            }
-        }
-        if (now - last_card >= (int64_t)REC_CARD_MS * 1000) {
-            last_card = now;
-            if (now - last_sync >= (int64_t)REC_CARD_SYNC_MS * 1000) {
-                // Measure it again now and then (something else may be writing to the card as well).
-                last_sync = now;
-                bsp_sd_info_t i;
-                bsp_sd_refresh_usage();
-                bsp_sd_get_info(&i);
-                if (i.state == BSP_SD_MOUNTED && i.total_bytes && i.free_bytes <= i.total_bytes) {
-                    s_rec.card_total = i.total_bytes;
-                    s_rec.card_free = i.free_bytes;
-                    measured_at = bytes;
-                }
-            }
-            int pct = rec_card_pct(bytes, measured_at);
-            if (pct >= 0) {
-                atomic_store(&s_rec_card_pct, (uint32_t)pct);
-                if (!dead && !atomic_load(&s_rec_req) &&
-                    aud_rec_card_full(s_rec.card_total, rec_card_free(bytes, measured_at), s_rec.limit_pct)) {
-                    ESP_LOGW(TAG, "recording: card %d%% full; stopped", pct);
-                    rec_halt(AUD_REC_STOP_CARD_FULL);
-                }
-            }
+        done += n;
+        atomic_store(&s_rec_saved, (uint32_t)done);
+        if (ok && done < total && CONFIG_SOLANA_AUDIO_REC_SAVE_PAUSE_MS > 0 && !atomic_load(&s_rec_hurry)) {
+            vTaskDelay(pdMS_TO_TICKS(CONFIG_SOLANA_AUDIO_REC_SAVE_PAUSE_MS) ? pdMS_TO_TICKS(CONFIG_SOLANA_AUDIO_REC_SAVE_PAUSE_MS) : 1);
         }
     }
-    if (!dead) {
-        rec_patch(fd, bytes);
+    if (ok) {
+        fsync(fd);
     }
-    close(fd);
+    ok = close(fd) == 0 && ok;
     s_rec.fd = -1;
-    bsp_sd_wstats_t ws = { 0 };
-    if (REC_SINGLE_BLOCK) {
-        bsp_sd_write_stats(&ws);
-        bsp_sd_single_block_writes(s_rec.single_prev);
+    if (!ok) {
+        ESP_LOGE(TAG, "recording: saving failed after %u of %u bytes", (unsigned)done, (unsigned)total);
+        atomic_store(&s_rec_reason, AUD_REC_STOP_IO_ERROR);     // the file is not what was recorded: whatever ended it
     }
-    ESP_LOGI(TAG, "recording ended (%d): %u bytes, %u blocks left out, chunk %u B, pause %d ms under %d%%, longest write %d ms, ring peak %u%%, writer lifted %u times, output underruns during %u, single blocks %u (card still busy %u times, longest wait %u us)", (int)atomic_load(&s_rec_reason),
-             (unsigned)bytes, (unsigned)aud_rec_lost_blocks(&s_rec.ring), (unsigned)s_rec.chunk_bytes, REC_PAUSE_MS,
-             CONFIG_SOLANA_AUDIO_REC_PACE_PCT, (int)(worst_us / 1000),
-             (unsigned)(peak * 100 / s_rec.ring.slots), (unsigned)atomic_load(&s_rec_boosts),
-             (unsigned)(audio_port_underruns() - s_rec_underruns0), (unsigned)ws.blocks, (unsigned)ws.defers, (unsigned)ws.max_wait_us);
+    ESP_LOGI(TAG, "recording ended (%d): %u bytes saved in %lld ms, longest write %d ms", (int)atomic_load(&s_rec_reason),
+             (unsigned)done, (long long)((esp_timer_get_time() - t0) / 1000), (int)(worst_us / 1000));
     atomic_store(&s_rec_wfin, true);
     xSemaphoreGive(s_rec_done);
     vTaskDelete(NULL);
@@ -466,8 +290,14 @@ static void rec_teardown_locked(void)
     }
     if (s_rec.task_started) {
         rec_halt(AUD_REC_STOP_USER);
+        atomic_store(&s_rec_hurry, true);
+        if (!s_task) {
+            aud_clip_close(&s_rec.clip);        // no mixer left to do it
+            atomic_store(&s_rec_live, false);
+            xTaskNotifyGive(s_rec.task);
+        }
         if (xSemaphoreTake(s_rec_done, pdMS_TO_TICKS(REC_FINISH_WAIT_MS)) != pdTRUE) {
-            // The card does not answer: the writer still owns the ring. Keep it (a leak) rather than free it under it.
+            // The card does not answer: the writer still owns the clip. Keep it (a leak) rather than free it under it.
             ESP_LOGE(TAG, "recording: the writer is stuck on the card; its memory stays allocated");
             s_rec_stuck = true;
             return;
@@ -1397,8 +1227,8 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
     if (!o) {
         o = &def;
     }
-    if (!path || !path[0] || o->channels < 0 || o->channels > 2 || (o->priority != AUD_REC_PRIO_RECORDING && o->priority != AUD_REC_PRIO_PLAYBACK) ||
-        o->limit_pct < 0 || o->limit_pct > 100 || (o->ring_kb && (o->ring_kb < REC_MIN_KB || o->ring_kb > 2048))) {
+    if (!path || !path[0] || o->channels < 0 || o->channels > 2 || o->limit_pct < 0 || o->limit_pct > 100 ||
+        o->max_ms < 0 || (o->max_ms && o->max_ms < AUD_REC_STEP_MS)) {
         return AUD_ERR_ARG;
     }
     ENTER();
@@ -1411,7 +1241,7 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
         rec_teardown_locked();                  // the last one ended by itself and is still held
     }
     if (rc == AUD_OK && s_rec.mem) {
-        rc = AUD_ERR_STATE;                     // recording already
+        rc = AUD_ERR_STATE;                     // recording already, or still saving
     }
     uint32_t limit = o->limit_pct ? (uint32_t)o->limit_pct : AUD_REC_DEFAULT_LIMIT;
     if (rc == AUD_OK) {
@@ -1424,76 +1254,78 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
         }
     }
     int channels = o->channels ? o->channels : s_chans;
+    uint32_t ms = 0;
     if (rc == AUD_OK) {
-        // The ring in PSRAM (never so much that the OS's reserve is touched), shorter if it has to be.
-        size_t slot_bytes = (size_t)BLOCK * (size_t)channels * sizeof(int16_t);
-        size_t want = (size_t)(o->ring_kb ? o->ring_kb : CONFIG_SOLANA_AUDIO_REC_BUFFER_KB) * 1024;
-        size_t min = (size_t)REC_MIN_KB * 1024 < want ? (size_t)REC_MIN_KB * 1024 : want;
-        size_t reserve = (size_t)CONFIG_SOLANA_AUDIO_RESERVE_KB * 1024;
+        // How long a clip: what the PSRAM can spare (never the OS's reserve, nor the headroom the app may grow into),
+        // in one block, and the card has room for (up to its limit), in steps of 5 s.
+        size_t reserve = ((size_t)CONFIG_SOLANA_AUDIO_RESERVE_KB + (size_t)CONFIG_SOLANA_AUDIO_REC_HEADROOM_KB) * 1024;
         size_t free_ = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
         size_t room = free_ > reserve ? free_ - reserve : 0;
         size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
         if (room > largest) {
             room = largest;
         }
-        while (want > room && want / 2 >= min) {
-            want /= 2;
+        uint64_t keep = card.total_bytes / 100 * (100 - limit);         // the card's share that stays free
+        uint64_t card_room = card.free_bytes > keep + AUD_REC_HEADER_BYTES ? card.free_bytes - keep - AUD_REC_HEADER_BYTES : 0;
+        if (!card.total_bytes) {
+            card_room = UINT64_MAX;                                     // not known: no limit
         }
-        uint32_t slots = (uint32_t)(want / (slot_bytes + sizeof(uint16_t)));
-        s_rec.mem = want <= room && slots >= 2 ? heap_caps_malloc(aud_rec_mem_size(slots, BLOCK, (uint32_t)channels), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) : NULL;
-        // The writer's buffer: whole 4 KB clusters (so a write is whole sectors and clusters, the shape the card
-        // and FatFs are fastest at), as big as internal RAM allows down to REC_MIN_CHUNK.
-        uint32_t cb = (uint32_t)CONFIG_SOLANA_AUDIO_REC_WRITE_KB * 1024;
-        while (cb > REC_MIN_CHUNK && cb > want / 4) {
-            cb /= 2;                            // a short ring keeps room for several chunks
+        uint32_t cap_ms = (uint32_t)CONFIG_SOLANA_AUDIO_REC_MAX_S * 1000;
+        if (o->max_ms && (uint32_t)o->max_ms < cap_ms) {
+            cap_ms = (uint32_t)o->max_ms;
         }
+        size_t bytes_room = room < card_room ? room : (size_t)card_room;
+        ms = aud_clip_ms_for_room(bytes_room, s_rate, (uint32_t)channels, AUD_REC_STEP_MS, cap_ms);
+        if (!ms) {
+            rc = card_room < aud_clip_bytes_per_s(s_rate, (uint32_t)channels) * (AUD_REC_STEP_MS / 1000) ? AUD_ERR_CARDFULL : AUD_ERR_NOMEM;
+        }
+        // The clip, a step shorter each time the allocation fails.
+        size_t slot_bytes = 0;
+        while (rc == AUD_OK && ms) {
+            slot_bytes = aud_clip_bytes_for_ms(ms, s_rate, (uint32_t)channels, BLOCK);
+            s_rec.mem = heap_caps_malloc(slot_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (s_rec.mem) {
+                break;
+            }
+            ms = ms > AUD_REC_STEP_MS ? ms - AUD_REC_STEP_MS : 0;
+        }
+        if (rc == AUD_OK && !s_rec.mem) {
+            rc = AUD_ERR_NOMEM;
+        }
+        // The writer's buffer: as big as internal RAM allows down to REC_MIN_CHUNK.
         s_rec.chunk = NULL;
-        for (; s_rec.mem && cb >= REC_MIN_CHUNK && !s_rec.chunk; cb /= 2) {
+        uint32_t cb = (uint32_t)CONFIG_SOLANA_AUDIO_REC_SAVE_KB * 1024;
+        for (; rc == AUD_OK && cb >= REC_MIN_CHUNK && !s_rec.chunk; cb /= 2) {
             s_rec.chunk = heap_caps_malloc(cb, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-            s_rec.chunk_bytes = cb;
+            s_rec.chunk_bytes = cb - cb % (uint32_t)(2 * channels);
         }
-        s_rec.chunk_bytes -= s_rec.chunk_bytes % (uint32_t)(2 * channels);
-        if (!s_rec.mem || !s_rec.chunk || !aud_rec_init(&s_rec.ring, s_rec.mem, slots, BLOCK, (uint32_t)s_chans, (uint32_t)channels)) {
+        if (rc == AUD_OK && (!s_rec.chunk || !aud_clip_init(&s_rec.clip, s_rec.mem, slot_bytes, BLOCK, (uint32_t)s_chans, (uint32_t)channels))) {
             rc = AUD_ERR_NOMEM;
         }
     }
     if (rc == AUD_OK) {
         fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
-        uint8_t h[AUD_REC_HEADER_BYTES];
-        aud_rec_wav_header(h, s_rate, (uint32_t)channels, 0);
-        if (fd < 0 || !rec_write_all(fd, h, sizeof(h))) {
+        if (fd < 0) {
             rc = AUD_ERR_IO;
         }
     }
     if (rc == AUD_OK) {
-        if (!s_rec_room) {
-            s_rec_room = xSemaphoreCreateBinary();
+        if (!s_rec_done) {
             s_rec_done = xSemaphoreCreateBinary();
         }
-        xSemaphoreTake(s_rec_room, 0);
         xSemaphoreTake(s_rec_done, 0);
         s_rec.fd = fd;
-        s_rec.boosted = false;
-        atomic_store(&s_rec_boosts, 0);
-        s_rec_underruns0 = audio_port_underruns();
-        s_rec.base_prio = CONFIG_SOLANA_AUDIO_REC_TASK_PRIO;
-        s_rec.boost_prio = CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO < CONFIG_SOLANA_AUDIO_TASK_PRIO
-                               ? CONFIG_SOLANA_AUDIO_REC_LIFT_PRIO
-                               : CONFIG_SOLANA_AUDIO_TASK_PRIO - 1;     // never up with the mixer
-        s_rec.card_total = card.total_bytes;
-        s_rec.card_free = card.free_bytes;
         s_rec.channels = channels;
-        s_rec.prio = o->priority;
-        s_rec.limit_pct = limit;
         s_rec.rate = s_rate;
+        s_rec.max_ms = ms;
         atomic_store(&s_rec_req, false);
         atomic_store(&s_rec_wfin, false);
+        atomic_store(&s_rec_hurry, false);
         atomic_store(&s_rec_reason, AUD_REC_STOP_NONE);
         atomic_store(&s_rec_bytes, 0);
-        atomic_store(&s_rec_stalls, 0);
-        atomic_store(&s_rec_stall_ms, 0);
-        int pct = rec_card_pct(0, 0);
-        atomic_store(&s_rec_card_pct, pct < 0 ? 0 : (uint32_t)pct);
+        atomic_store(&s_rec_saved, 0);
+        atomic_store(&s_rec_total, 0);
+        atomic_store(&s_rec_cap, (uint32_t)s_rec.clip.cap);
         if (xTaskCreate(rec_writer, "audio_rec", REC_STACK, NULL, CONFIG_SOLANA_AUDIO_REC_TASK_PRIO, &s_rec.task) != pdPASS) {
             s_rec.task = NULL;
             s_rec.fd = -1;
@@ -1501,17 +1333,9 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
         } else {
             s_rec.task_started = true;
             s_rec_any = true;
-            if (REC_SINGLE_BLOCK) {
-                // One block per command, the bus handed back at once: a card's long programming stalls then
-                // no longer freeze the screen (bsp_sd.c). Put back by the writer when the file is closed.
-                s_rec.single_prev = bsp_sd_single_block_writes_get();
-                bsp_sd_single_block_writes(true);
-            }
             atomic_store(&s_rec_live, true);    // the mixer taps from its next block
-            ESP_LOGI(TAG, "recording: %s, %lu Hz, %d ch, ring %u KB, chunk %u B, pause %d ms under %d%%, %s first", path, (unsigned long)s_rate,
-                     channels, (unsigned)(s_rec.ring.slots * s_rec.ring.slot_bytes / 1024), (unsigned)s_rec.chunk_bytes, REC_PAUSE_MS,
-                     CONFIG_SOLANA_AUDIO_REC_PACE_PCT,
-                     o->priority == AUD_REC_PRIO_PLAYBACK ? "playback" : "recording");
+            ESP_LOGI(TAG, "recording: %s, %lu Hz, %d ch, up to %u s (clip %u KB), saved in %u B chunks", path, (unsigned long)s_rate, channels,
+                     (unsigned)(ms / 1000), (unsigned)(s_rec.clip.cap / 1024), (unsigned)s_rec.chunk_bytes);
         }
     }
     if (rc != AUD_OK) {
@@ -1533,20 +1357,19 @@ int audio_record_start(const char *path, const audio_record_opts_t *o)
 static void rec_fill(audio_record_status_t *o)
 {
     memset(o, 0, sizeof(*o));
-    o->active = s_rec.mem && !atomic_load(&s_rec_req);
+    bool req = atomic_load(&s_rec_req);
+    o->active = s_rec.mem && !req;
+    o->saving = s_rec.mem && req && !atomic_load(&s_rec_wfin);
     o->reason = atomic_load(&s_rec_reason);
     o->channels = s_rec.channels;
     o->rate = s_rec.rate;
     o->bytes = atomic_load(&s_rec_bytes);
     o->ms = s_rec.channels && s_rec.rate ? (uint32_t)((uint64_t)o->bytes / (2 * (uint32_t)s_rec.channels) * 1000 / s_rec.rate) : 0;
-    o->dropped_blocks = aud_rec_lost_blocks(&s_rec.ring);
-    o->stalls = atomic_load(&s_rec_stalls);
-    o->stall_ms = atomic_load(&s_rec_stall_ms);
-    o->card_used_pct = atomic_load(&s_rec_card_pct);
-    if (s_rec.mem) {
-        o->ring_used_pct = aud_rec_used_slots(&s_rec.ring) * 100 / s_rec.ring.slots;
-        o->ring_bytes = s_rec.ring.slots * s_rec.ring.slot_bytes;
-    }
+    o->max_ms = s_rec.max_ms;
+    uint32_t cap = atomic_load(&s_rec_cap);
+    o->clip_used_pct = cap ? (uint32_t)((uint64_t)o->bytes * 100 / cap) : 0;
+    uint32_t total = atomic_load(&s_rec_total);
+    o->saved_pct = atomic_load(&s_rec_wfin) ? 100 : total ? (uint32_t)((uint64_t)atomic_load(&s_rec_saved) * 100 / total) : 0;
 }
 
 int audio_record_stop(audio_record_status_t *out)
@@ -1556,10 +1379,9 @@ int audio_record_stop(audio_record_status_t *out)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
     bool any = s_rec_any;
-    // Never waits for the writer: the caller is an app callback (the app watchdog stops one that takes 200 ms,
-    // and a badge lost the app that way), and the writer may have seconds of ring to put on the card behind the
-    // screen. The recording is ended (the mixer closes the ring at its next block); the writer finishes the file
-    // in the background, and what it held is freed by the next status, start or release.
+    // Never waits for the writer: the caller is an app callback (the app watchdog stops one that takes 200 ms).
+    // The recording is ended (the mixer closes the clip at its next block); the writer saves it in the background
+    // (`saving`), and what it held is freed by the next status, start or release.
     if (s_rec.mem) {
         if (atomic_load(&s_rec_wfin)) {
             rec_teardown_locked();
@@ -1582,7 +1404,7 @@ void audio_record_status(audio_record_status_t *out)
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);     // never starts the engine
     if (s_rec.mem && atomic_load(&s_rec_wfin)) {
-        rec_teardown_locked();                  // it ended by itself: free what it held, the figures stay
+        rec_teardown_locked();                  // it is saved: free what it held, the figures stay
     }
     rec_fill(out);
     xSemaphoreGive(s_lock);
