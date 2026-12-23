@@ -260,7 +260,7 @@ static void rec_tap(void)
         }
         if (used * 4 >= s_rec.ring.slots * 3) {
             rec_boost(true);                    // the writer is far behind: let it share the CPU with the UI
-        } else if (used * 4 <= s_rec.ring.slots) {
+        } else if (used * 2 <= s_rec.ring.slots) {
             rec_boost(false);
         }
         return;
