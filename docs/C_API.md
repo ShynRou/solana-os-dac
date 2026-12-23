@@ -1087,20 +1087,20 @@ int audio_stats(audio_stats_t *s);
 **Recording** (permissions `audio` and `files`, Solana OS 2.7.0; [Lua](LUA_API.md#audio-permission-audio-solana-os-220) has the behaviour)
 
 ```c
-typedef enum { AUDIO_REC_PRIO_RECORDING, AUDIO_REC_PRIO_PLAYBACK } audio_record_priority;
 typedef enum { AUDIO_REC_NONE, AUDIO_REC_USER, AUDIO_REC_CARD_FULL, AUDIO_REC_IO_ERROR,
-               AUDIO_REC_STALLED, AUDIO_REC_SIZE } audio_record_reason;
+               AUDIO_REC_CLIP_FULL } audio_record_reason;
 typedef struct { int channels;                    // 1, 2; 0: as the engine renders
-                 audio_record_priority priority;  // a slow card: keep the file whole, or keep the sound smooth
-                 int limit_pct, ring_kb;          // 0: 90 %, the firmware's ring
+                 int limit_pct;                   // 0: 90 %
+                 int max_ms;                      // 0: as long as the RAM allows (5 s steps), else 5000 or more
                  const char *replace; } audio_record_opts;  // also delete files in rec/ that start with this
-typedef struct { int active; audio_record_reason reason; int32_t channels, rate, bytes, ms, dropped_blocks,
-                 stalls, stall_ms, ring_used, card_used; } audio_record_status_t;
+typedef struct { int active, saving; audio_record_reason reason; int32_t channels, rate, bytes, ms,
+                 max_ms, clip_used, saved; } audio_record_status_t;  // max_ms: this recording's length, set at the start
 int audio_record_start(const char *name, const audio_record_opts *o);  // 0, or BADGE_ERR with the reason
-int audio_record_status(audio_record_status_t *out);                   // poll while recording
-int audio_record_stop(audio_record_status_t *out);                     // ends it and returns at once (the file is closed in the background, a start right after may say "already"); out may be NULL
+int audio_record_status(audio_record_status_t *out);                   // poll while recording and saving
+int audio_record_stop(audio_record_status_t *out);                     // ends it and returns at once (the clip is written to the file in the background: saving, saved; a start before that says "saving"); out may be NULL
 ```
 
+The recording is kept in RAM and saved when it ends; `max_ms` is how long it can be.
 The Lua page has the behaviour, limits and parameter ranges. Complete apps: a test bench in
 C and in Lua (`apps/audio-test-c`, `apps/audio-test-lua`), and `sdk/c/examples/groove`, a
 pattern player that keeps two bars queued on three timelines with `audio_insert`, changes

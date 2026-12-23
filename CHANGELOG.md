@@ -6,6 +6,14 @@ update only to a newer one. Dates are commit dates. The contracts these builds
 implement (`docs/LUA_API.md`, `docs/MESH.md`, `server/API.md`) and the server and
 site changes that came with them live in the parent repository.
 
+## 2.8.0 (2026-12-23)
+
+- **Audio: a recording is kept in RAM and written to the card when it ends** (`components/audio`, `main/lua/lua_audio.c`, `sdk/c/include/badge.h`; host tests only, not built with ESP-IDF or run on a badge):
+  streaming to the card could not be made smooth: the card shares its SPI bus with the screen, and the fitted one holds it for 100s of ms per write, so the screen lagged for the whole recording (2.6 to 10 fps) however the writes were paced.
+  Now the mixer only copies each block into a clip in PSRAM. The clip is as long as the free PSRAM allows at the start (less the 512 KB reserve and a 1 MB headroom), in 5 s steps, at most 300 s: `max_ms` in `audio.record_status()` / `audio_record_status_t`, stereo 32 kHz a few tens of seconds, mono twice that. When the clip is full the recording ends (`reason = "clip_full"`); when it ends a task writes the file in paced 8 KB chunks (`saving`, `saved` 0 to 100), and `record_stop` still returns at once. A start while saving answers `saving`.
+  **Removed:** the ring, the paced/boosted streaming writer, the header patching and mid-recording card checks, the `priority` option (`AUDIO_REC_PRIO_*`), `ring_kb`, the reasons `stalled` and `size`, the status fields `dropped_blocks`, `stalls`, `stall_ms`, `ring_used`, `card_used`, and the single-block SD write path of 2.7.4 to 2.7.6 (`sd single`, `CONFIG_SOLANA_BSP_SD_SINGLE_BLOCK`, `sd_pkt.h`); `sd wtest` stays. `priority` and `ring_kb` in Lua are accepted and ignored. New: `max_ms` option, `saving`, `max_ms`, `clip_used`, `saved`, `AUD_REC_STOP_CLIP_FULL`. Kconfig: `SOLANA_AUDIO_REC_HEADROOM_KB`, `_REC_MAX_S`, `_REC_SAVE_KB`, `_REC_SAVE_PAUSE_MS` (new names, so an old `sdkconfig` cannot override them); the old streaming options are gone.
+  A recording not yet saved is lost on a power cut.
+
 ## 2.7.6 (2026-12-22)
 
 - **microSD single-block writes: no more waiting with the bus held** (`components/bsp/bsp_sd.c`, `components/audio`; compile-checked against stubs only, never run on a badge):

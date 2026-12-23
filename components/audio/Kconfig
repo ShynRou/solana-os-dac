@@ -87,34 +87,46 @@ config SOLANA_AUDIO_TASK_PRIO
         Above LVGL and the OS task (4), the buttons (5) and Lua (2); below
         Wi-Fi (23).
 
-config SOLANA_AUDIO_REC_BUFFER_KB
-    int "Recording ring (KB, in PSRAM)"
+config SOLANA_AUDIO_REC_HEADROOM_KB
+    int "Recording: PSRAM to leave free for the app (KB)"
     default 1024
-    range 32 2048
+    range 0 4096
     help
-        Rendered blocks wait here for the writer task while a recording runs
-        (audio.record_start). 1024 KB are 8 s of 32 kHz stereo (16 s mono):
-        the longest write stall of the card, or stretch of a busy UI keeping
-        the writer off the CPU, that a recording rides out. Allocated when a
-        recording starts and freed when it ends; a shorter ring is taken when
-        PSRAM is short, never under 32 KB.
+        A recording is kept in PSRAM until it ends (audio.record_start).
+        Its clip is as long as the free PSRAM allows when it starts, less
+        SOLANA_AUDIO_RESERVE_KB (the OS's own) and this headroom, which the
+        app can grow into while it records (its Lua heap, images). More
+        headroom, a shorter clip.
 
-config SOLANA_AUDIO_REC_WRITE_KB
-    int "Recording write size (KB, internal RAM)"
-    default 4
+config SOLANA_AUDIO_REC_MAX_S
+    int "Recording: longest clip (s)"
+    default 300
+    range 5 3600
+    help
+        A clip is never longer than this, however much PSRAM is free.
+
+config SOLANA_AUDIO_REC_SAVE_KB
+    int "Recording: save write size (KB, internal RAM)"
+    default 8
     range 1 64
     help
-        The writer task copies this much of the ring into one buffer in
-        internal RAM and writes it to the card in one call. A multiple of the
-        card's 4 KB clusters writes whole sectors in one multi-block command.
-        The card is on the screen's SPI bus and a write keeps the screen off
-        it for as long as it takes (the card's own busy time included), so a
-        bigger chunk means a longer freeze of the display: 16 KB was tried
-        and a badge showed a 458 ms write. 4 KB (one cluster) is the default,
-        paced by SOLANA_AUDIO_REC_PAUSE_MS; it also costs the least internal
-        RAM. Halved (down to 1 KB) when internal RAM is short.
-        Halved (down to 4 KB) when internal RAM is short, and never more than
-        a quarter of the ring.
+        When a recording ends the writer task copies the clip to a buffer in
+        internal RAM this big and writes it to the card, chunk by chunk.
+        The card is on the screen's SPI bus: a write keeps the screen off it
+        for as long as it takes (the card's own busy time included), so a
+        small chunk means shorter freezes. Halved (down to 1 KB) when
+        internal RAM is short.
+
+config SOLANA_AUDIO_REC_SAVE_PAUSE_MS
+    int "Recording: pause after each save write (ms)"
+    default 5
+    range 0 100
+    help
+        The writer sleeps this long (at least one tick) after each write
+        while saving, so the screen and the app get the CPU and the SPI bus
+        in between. 0: flat out (a save is then over sooner and the screen
+        stalls until it is). The save goes flat out anyway when the app is
+        ending.
 
 config SOLANA_AUDIO_REC_TASK_PRIO
     int "Recording writer task priority"
@@ -122,60 +134,6 @@ config SOLANA_AUDIO_REC_TASK_PRIO
     help
         Above Lua (2), below the OS task and LVGL (4), the buttons (5) and
         the mixer (6): the card is never written before the sound is mixed.
-
-config SOLANA_AUDIO_REC_LIFT_PRIO
-    int "Recording writer priority while it is behind"
-    default 4
-    help
-        While the ring is three quarters full the mixer lifts the writer to
-        this priority (never to the mixer's own) and sets it back when the
-        ring is down to half. 4 is the priority of LVGL and the OS task:
-        the three share the CPU in turn, so the writer catches up without
-        freezing the screen. Above 4 the writer starves them (a badge showed
-        screen stalls of 600 ms and the app watchdog firing at 5). Set it
-        equal to the writer's own priority to turn this off.
-
-config SOLANA_AUDIO_REC_PAUSE_MS
-    int "Recording writer pause after each chunk (ms)"
-    default 10
-    range 0 100
-    help
-        After each small write the writer sleeps this long (at least one
-        tick), so the screen and the app get the CPU and the SPI bus in
-        between instead of one long burst. 4 KB per 10 ms plus the write
-        itself is far above the 128 KB/s of stereo. 0 turns the pacing off.
-
-config SOLANA_AUDIO_REC_PACE_PCT
-    int "Recording ring fill above which the writer does not pause (%)"
-    default 50
-    range 1 100
-    help
-        While the ring is fuller than this the writer writes chunks back to
-        back (and the mixer may lift its priority, SOLANA_AUDIO_REC_LIFT_PRIO,
-        three quarters up) until it is back under the mark. It also drains
-        flat out once the recording has ended.
-
-config SOLANA_AUDIO_REC_SINGLE_BLOCK
-    bool "Recording writes the card one block per command, without waiting"
-    default y
-    help
-        While a recording runs the card is written one 512-byte block per
-        command and the shared SPI bus is given back as soon as each block
-        is sent, instead of being held while the card programs it (which can
-        take 100s of ms now and then and freezes the screen). Before the
-        next block the card is asked if it is ready, and if not the writer
-        sleeps a tick and asks again. Slower on many cards and harder on
-        them. Put back to how it was when the recording ends. See
-        components/bsp/bsp_sd.c, "Single-block writes".
-
-config SOLANA_AUDIO_REC_PATCH_S
-    int "Recording header update interval (s)"
-    default 30
-    range 2 600
-    help
-        The WAV header's sizes are brought up to date this often (a seek, a
-        write and an fsync, which can take the card 50 ms or more) and at the
-        end. A power loss keeps the recording up to the last update.
 
 endif
 

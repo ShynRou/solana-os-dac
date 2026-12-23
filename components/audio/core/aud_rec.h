@@ -1,92 +1,61 @@
 #pragma once
 
-// The recording tap: the rendered blocks on their way to a WAV file.
+// The recording clip: the rendered blocks on their way to a WAV file, kept in RAM (PSRAM) until the recording is
+// over, then written to the card by a task of audio.c. Nothing is written to the card while the music plays, so the
+// card's long stalls (a cheap card can take 100s of ms to program one block, holding the SPI bus the screen shares)
+// cannot touch the sound or the screen during a recording.
 //
-// The mixer task (the producer) copies each rendered block into a ring of
-// block-sized slots; the writer task (the consumer) drains the ring in chunks
-// to the file. Portable and free of ESP-IDF and FreeRTOS, like the rest of
-// core/: the badge, the emulator and the host tests compile it unchanged. The
-// tasks, the file and the SD card are audio.c's.
-//
-// Threads. One producer (aud_rec_push, aud_rec_gap, aud_rec_close) and one
-// consumer (aud_rec_pull, aud_rec_finished) at a time; they share nothing but
-// the ring's two counters, which are atomic. Neither side ever waits here:
-// what to do when the ring is full is the caller's policy (aud_rec_push says
-// false).
-//
-// A block the producer gave up on (AUD_REC_PRIO_PLAYBACK: the ring was full
-// and the mixer does not wait) is a gap: the consumer expands it to a block of
-// silence in its place, so the file keeps the time of the music and the
-// recording never shifts against what was played.
+// Portable and free of ESP-IDF and FreeRTOS, like the rest of core/: the badge, the emulator and the host tests
+// compile it unchanged. One producer (aud_clip_push, aud_clip_close: the mixer) and one consumer (the writer,
+// after aud_clip_closed): the two share only the byte count and the closed flag, which are atomic.
 
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-// What a recording gives up first when the ring is full (the engine flag).
-enum {
-    AUD_REC_PRIO_RECORDING = 0,     // keep the file complete: the mixer waits for room (playback may stutter)
-    AUD_REC_PRIO_PLAYBACK = 1,      // keep playback smooth: the block is left out of the file (silence in its place)
-};
-
 // Why a recording ended (audio_record_status_t.reason).
 enum {
     AUD_REC_STOP_NONE = 0,          // still recording, or never started
     AUD_REC_STOP_USER = 1,          // audio_record_stop() (or the app ended)
-    AUD_REC_STOP_CARD_FULL = 2,     // the card reached the limit (90 % by default)
-    AUD_REC_STOP_IO_ERROR = 3,      // a write failed or the card went away
-    AUD_REC_STOP_STALLED = 4,       // priority recording: the card took no data for too long
-    AUD_REC_STOP_SIZE = 5,          // the WAV's size limit
+    AUD_REC_STOP_CARD_FULL = 2,     // (unused since clips: a card without room for a clip refuses the start)
+    AUD_REC_STOP_IO_ERROR = 3,      // the file could not be written (a write failed, or the card went away)
+    AUD_REC_STOP_CLIP_FULL = 4,     // the clip filled up: the recording ended by itself at its maximum length
 };
 
 #define AUD_REC_HEADER_BYTES    44          // a canonical PCM WAV header
-#define AUD_REC_DEFAULT_LIMIT   90          // percent of the card
-#define AUD_REC_MAX_BYTES       0x7FFFF000u // a file ends here (a WAV's sizes are 32 bit; FAT32 stops at 4 GB)
+#define AUD_REC_DEFAULT_LIMIT   90          // percent of the card a clip may fill it to
+#define AUD_REC_STEP_MS         5000        // clip lengths come in steps of this
+#define AUD_REC_MAX_BYTES       0x7FFFF000u // a WAV's sizes are 32 bit
 
 typedef struct {
-    uint8_t *mem;               // the slots, then the gap counters (aud_rec_mem_size)
-    uint16_t *gap;              // per slot: blocks lost just before it
-    uint32_t slots;
-    uint32_t frames;            // frames per block (a slot)
+    uint8_t *mem;               // the clip, `cap` bytes
+    size_t cap;                 // whole blocks
+    uint32_t frames;            // frames per block
     uint32_t src_ch, dst_ch;    // channels the mixer renders, channels in the file (1 or 2)
-    uint32_t slot_bytes;
-    atomic_uint head;           // slots pushed (free running); written by the producer
-    atomic_uint tail;           // slots pulled (free running); written by the consumer
-    atomic_uint tail_gap;       // blocks lost after the last slot, published by aud_rec_close
+    uint32_t block_bytes;
+    atomic_size_t used;         // bytes recorded; written by the producer
     atomic_bool closed;         // the producer is done: nothing more will come
-    atomic_uint lost_total;     // blocks left out of the file
-    // producer only
-    uint32_t p_gap;
-    // consumer only
-    uint32_t c_off, c_gap_left;   // bytes into the slot; bytes of silence owed
-    bool c_tail_done;
-} aud_rec_t;
+} aud_clip_t;
 
-// Bytes of memory for `slots` slots of `frames` frames of `dst_ch` channels.
-size_t aud_rec_mem_size(uint32_t slots, uint32_t frames, uint32_t dst_ch);
-// mem: that many bytes, 4 aligned. src_ch and dst_ch are 1 or 2: a mono file
-// from a stereo mix is the average of the two; a stereo file from a mono mix
-// repeats the channel.
-bool aud_rec_init(aud_rec_t *r, void *mem, uint32_t slots, uint32_t frames, uint32_t src_ch, uint32_t dst_ch);
+// Bytes of one second of the file.
+size_t aud_clip_bytes_per_s(uint32_t rate, uint32_t dst_ch);
+// The longest clip, in steps of step_ms and at most max_ms (0: no cap), that fits in `room` bytes. 0: none does.
+uint32_t aud_clip_ms_for_room(size_t room, uint32_t rate, uint32_t dst_ch, uint32_t step_ms, uint32_t max_ms);
+// Bytes to allocate for a clip of `ms` (whole blocks of `frames`).
+size_t aud_clip_bytes_for_ms(uint32_t ms, uint32_t rate, uint32_t dst_ch, uint32_t frames);
 
-// Producer. One rendered block (frames x src_ch int16, interleaved). False:
-// the ring has no free slot (nothing was taken).
-bool aud_rec_push(aud_rec_t *r, const int16_t *pcm);
-// Producer: this block cannot be recorded; the file gets silence for it.
-void aud_rec_gap(aud_rec_t *r);
-// Producer: no more blocks. Publishes the trailing gap, then `closed`.
-void aud_rec_close(aud_rec_t *r);
-uint32_t aud_rec_free_slots(const aud_rec_t *r);
+// mem: cap_bytes (rounded down to whole blocks). src_ch and dst_ch are 1 or 2: a mono file from a stereo mix is
+// the average of the two; a stereo file from a mono mix repeats the channel.
+bool aud_clip_init(aud_clip_t *c, void *mem, size_t cap_bytes, uint32_t frames, uint32_t src_ch, uint32_t dst_ch);
 
-// Consumer. Up to cap bytes of the stream, in order, with each lost block as a
-// block of zeros: returns the bytes written to dst (cap is rounded down to
-// whole frames; 0 when there is nothing to give).
-size_t aud_rec_pull(aud_rec_t *r, uint8_t *dst, size_t cap);
-uint32_t aud_rec_used_slots(const aud_rec_t *r);    // slots waiting (lost blocks not counted)
-// Closed, and everything has been pulled.
-bool aud_rec_finished(const aud_rec_t *r);
-uint32_t aud_rec_lost_blocks(const aud_rec_t *r);
+// Producer. One rendered block (frames x src_ch int16, interleaved). False: no room for a whole block (the clip is
+// full; nothing was taken).
+bool aud_clip_push(aud_clip_t *c, const int16_t *pcm);
+void aud_clip_close(aud_clip_t *c);
+bool aud_clip_closed(const aud_clip_t *c);
+size_t aud_clip_used(const aud_clip_t *c);
+static inline const uint8_t *aud_clip_data(const aud_clip_t *c) { return c->mem; }
 
 // The 44-byte header of a PCM16 WAV with data_bytes of samples after it.
 void aud_rec_wav_header(uint8_t out[AUD_REC_HEADER_BYTES], uint32_t rate, uint32_t channels, uint32_t data_bytes);

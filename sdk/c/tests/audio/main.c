@@ -109,15 +109,15 @@ void on_start(void)
     CHECK(audio_song_stop_at(sg, AUDIO_QUANT_NOW) >= 0);
 
     // Recording.
-    audio_record_opts ro = {.channels = 1, .priority = AUDIO_REC_PRIO_PLAYBACK, .limit_pct = 90, .ring_kb = 64, .replace = "05-"};
+    audio_record_opts ro = {.channels = 1, .limit_pct = 90, .max_ms = 20000, .replace = "05-"};
     CHECK(audio_record_start("05-SONG.wav", &ro) == 0);
     CHECK(audio_record_start("x.wav", NULL) == 0);
     audio_record_status_t rs;
     CHECK(audio_record_status(&rs) == 0);
     CHECK(rs.active == 1 && rs.reason == AUDIO_REC_NONE && rs.channels == 1 && rs.rate == 32000 && rs.bytes == 64000 && rs.ms == 1000);
-    CHECK(rs.dropped_blocks == 2 && rs.stalls == 3 && rs.stall_ms == 40 && rs.ring_used == 25 && rs.card_used == 81);
+    CHECK(rs.max_ms == 35000 && rs.clip_used == 25 && rs.saving == 0);
     CHECK(audio_record_stop(&rs) == 0);
-    CHECK(rs.active == 0 && rs.reason == AUDIO_REC_CARD_FULL && rs.bytes == 128000 && rs.card_used == 91);
+    CHECK(rs.active == 0 && rs.saving == 1 && rs.reason == AUDIO_REC_CLIP_FULL && rs.bytes == 128000 && rs.saved == 40);
     CHECK(audio_record_stop(NULL) == 0);
 
     // Stats carry the new fields.

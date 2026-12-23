@@ -1413,233 +1413,99 @@ TEST(test_rec_wav_header)
     CHECK(rd32(h + 4) == 36 && rd32(h + 28) == 44100 && h[32] == 2, "empty mono header is a valid empty file");
 }
 
-TEST(test_rec_ring_order_and_wrap)
+TEST(test_rec_clip_order_and_full)
 {
-    enum { FR = 16, SLOTS = 5 };
+    enum { FR = 16, BLOCKS = 5 };
     for (uint32_t ch = 1; ch <= 2; ch++) {
-        aud_rec_t r;
-        void *mem = malloc(aud_rec_mem_size(SLOTS, FR, ch));
-        CHECK(aud_rec_init(&r, mem, SLOTS, FR, ch, ch), "init");
+        aud_clip_t c;
+        size_t cap = (size_t)BLOCKS * FR * ch * 2 + 7;          // a ragged end is cut to whole blocks
+        void *mem = malloc(cap);
+        CHECK(aud_clip_init(&c, mem, cap, FR, ch, ch), "init");
+        CHECK(c.cap == (size_t)BLOCKS * FR * ch * 2, "capacity is whole blocks (%zu)", c.cap);
         int16_t pcm[FR * 2];
-        uint8_t out[FR * 4 * 64];
-        size_t total = 0;
         uint32_t pushed = 0;
-        // Push and pull awkward amounts, so slots wrap many times and chunks end inside a slot.
-        for (int round = 0; round < 40; round++) {
-            while (aud_rec_free_slots(&r) && pushed < 30 + (uint32_t)round * 3) {
-                rec_block(pcm, pushed, FR, ch);
-                CHECK(aud_rec_push(&r, pcm), "push has room");
-                pushed++;
-            }
-            size_t n = aud_rec_pull(&r, out + total, 100 + (size_t)round * 7);
-            CHECK(n % (2 * ch) == 0, "whole frames only (%zu)", n);
-            total += n;
-            if (total > sizeof(out) - 600) {
+        while (true) {
+            rec_block(pcm, pushed, FR, ch);
+            if (!aud_clip_push(&c, pcm)) {
                 break;
             }
+            pushed++;
         }
-        // Drain.
-        for (;;) {
-            size_t n = aud_rec_pull(&r, out + total, 64);
-            if (!n) {
-                break;
-            }
-            total += n;
-            if (total > sizeof(out) - 64) {
-                break;
-            }
-        }
-        uint32_t whole = (uint32_t)(total / (FR * ch * 2));
+        CHECK(pushed == BLOCKS && aud_clip_used(&c) == c.cap, "%u blocks fit (%u), then it says no", pushed, BLOCKS);
+        CHECK(!aud_clip_push(&c, pcm) && aud_clip_used(&c) == c.cap, "and takes nothing more");
         bool good = true;
-        for (uint32_t b = 0; b < whole && good; b++) {
+        for (uint32_t b = 0; b < BLOCKS && good; b++) {
             rec_block(pcm, b, FR, ch);
-            good = !memcmp(out + (size_t)b * FR * ch * 2, pcm, FR * ch * 2);
+            good = !memcmp(aud_clip_data(&c) + (size_t)b * FR * ch * 2, pcm, FR * ch * 2);
         }
-        CHECK(good && whole > 5, "ch %u: %u blocks come out in order and unchanged", ch, whole);
+        CHECK(good, "ch %u: the blocks are in order and unchanged", ch);
+        CHECK(!aud_clip_closed(&c), "open");
+        aud_clip_close(&c);
+        CHECK(aud_clip_closed(&c), "closed");
         free(mem);
     }
 }
 
-TEST(test_rec_full_and_downmix)
+TEST(test_rec_clip_downmix_and_upmix)
 {
-    enum { FR = 8, SLOTS = 3 };
-    aud_rec_t r;
-    void *mem = malloc(aud_rec_mem_size(SLOTS, FR, 1));
-    aud_rec_init(&r, mem, SLOTS, FR, 2, 1);                 // stereo mix, mono file
+    enum { FR = 8 };
+    aud_clip_t c;
+    void *mem = malloc(FR * 2 * 4);
+    aud_clip_init(&c, mem, FR * 2 * 4, FR, 2, 1);           // stereo mix, mono file
     int16_t pcm[FR * 2];
     for (uint32_t i = 0; i < FR; i++) {
-        pcm[2 * i] = (int16_t)(1000 + (int)i);
-        pcm[2 * i + 1] = (int16_t)(-3000 + (int)i * 3);
+        pcm[2 * i] = (int16_t)(1000 + 10 * i);
+        pcm[2 * i + 1] = (int16_t)(3000 + 10 * i);
     }
-    CHECK(aud_rec_push(&r, pcm) && aud_rec_push(&r, pcm) && aud_rec_push(&r, pcm), "three slots fill");
-    CHECK(!aud_rec_push(&r, pcm) && aud_rec_free_slots(&r) == 0, "a full ring says no and takes nothing");
+    CHECK(aud_clip_push(&c, pcm), "push");
     int16_t out[FR];
-    size_t n = aud_rec_pull(&r, (uint8_t *)out, sizeof(out));
-    CHECK(n == sizeof(out), "one block out (%zu)", n);
+    memcpy(out, aud_clip_data(&c), sizeof(out));
     bool ok = true;
     for (uint32_t i = 0; i < FR; i++) {
-        ok = ok && out[i] == (int16_t)(((int)pcm[2 * i] + (int)pcm[2 * i + 1]) >> 1);
+        ok = ok && out[i] == 2000 + 10 * (int)i;
     }
-    CHECK(ok, "mono is the average of left and right");
-    CHECK(aud_rec_free_slots(&r) == 1 && aud_rec_push(&r, pcm), "room again after a pull");
+    CHECK(ok, "mono is the average of the two channels");
+    free(mem);
     int16_t extreme[FR * 2];
     for (uint32_t i = 0; i < FR * 2; i++) {
-        extreme[i] = 32767;
+        extreme[i] = INT16_MAX;
     }
-    aud_rec_t m;
-    void *mem2 = malloc(aud_rec_mem_size(2, FR, 1));
-    aud_rec_init(&m, mem2, 2, FR, 2, 1);
-    aud_rec_push(&m, extreme);
-    aud_rec_pull(&m, (uint8_t *)out, sizeof(out));
-    CHECK(out[0] == 32767, "full scale does not wrap in the downmix");
-    free(mem2);
+    mem = malloc(FR * 2);
+    aud_clip_init(&c, mem, FR * 2, FR, 2, 1);
+    aud_clip_push(&c, extreme);
+    memcpy(out, aud_clip_data(&c), sizeof(out));
+    CHECK(out[0] == INT16_MAX && out[FR - 1] == INT16_MAX, "no overflow at full scale");
     free(mem);
-
-    // Mono mix, stereo file: the channel repeated.
-    mem = malloc(aud_rec_mem_size(SLOTS, FR, 2));
-    aud_rec_init(&r, mem, SLOTS, FR, 1, 2);
+    mem = malloc(FR * 4);
+    aud_clip_init(&c, mem, FR * 4, FR, 1, 2);               // mono mix, stereo file
     int16_t mono[FR];
     for (uint32_t i = 0; i < FR; i++) {
-        mono[i] = (int16_t)(i * 100 - 300);
+        mono[i] = (int16_t)(i * 100);
     }
-    aud_rec_push(&r, mono);
+    aud_clip_push(&c, mono);
     int16_t st[FR * 2];
-    n = aud_rec_pull(&r, (uint8_t *)st, sizeof(st));
-    ok = n == sizeof(st);
+    memcpy(st, aud_clip_data(&c), sizeof(st));
+    ok = true;
     for (uint32_t i = 0; i < FR; i++) {
         ok = ok && st[2 * i] == mono[i] && st[2 * i + 1] == mono[i];
     }
-    CHECK(ok, "mono to stereo repeats the channel");
+    CHECK(ok, "a mono mix is repeated into both channels");
     free(mem);
 }
 
-TEST(test_rec_gaps_become_silence)
+TEST(test_rec_clip_lengths)
 {
-    enum { FR = 8, SLOTS = 4 };
-    aud_rec_t r;
-    void *mem = malloc(aud_rec_mem_size(SLOTS, FR, 1));
-    aud_rec_init(&r, mem, SLOTS, FR, 1, 1);
-    int16_t a[FR], b[FR];
-    rec_block(a, 1, FR, 1);
-    rec_block(b, 2, FR, 1);
-    aud_rec_push(&r, a);
-    aud_rec_gap(&r);
-    aud_rec_gap(&r);
-    aud_rec_push(&r, b);
-    aud_rec_gap(&r);                                // a trailing loss
-    aud_rec_close(&r);
-    CHECK(!aud_rec_finished(&r), "not finished while data is waiting");
-    int16_t out[FR * 8];
-    memset(out, 0x55, sizeof(out));
-    size_t total = 0;
-    for (;;) {
-        size_t n = aud_rec_pull(&r, (uint8_t *)out + total, 10);    // odd chunk: 10 bytes
-        if (!n) {
-            break;
-        }
-        total += n;
-    }
-    CHECK(total == (size_t)FR * 2 * 5, "5 blocks of time: 2 recorded, 3 lost (%zu bytes)", total);
-    CHECK(!memcmp(out, a, sizeof(a)), "block 1");
-    bool z = true;
-    for (int i = FR; i < FR * 3; i++) {
-        z = z && out[i] == 0;
-    }
-    CHECK(z, "two blocks of silence in the middle");
-    CHECK(!memcmp(out + FR * 3, b, sizeof(b)), "block 2 after the gap");
-    z = true;
-    for (int i = FR * 4; i < FR * 5; i++) {
-        z = z && out[i] == 0;
-    }
-    CHECK(z, "silence for the trailing loss");
-    CHECK(aud_rec_finished(&r) && aud_rec_lost_blocks(&r) == 3, "finished, 3 blocks lost (%u)", aud_rec_lost_blocks(&r));
-    free(mem);
-}
-
-typedef struct {
-    aud_rec_t *r;
-    uint32_t blocks, frames;
-    bool wait;                  // the recording-first policy: spin until there is room
-} rec_prod_t;
-
-static void *rec_producer(void *arg)
-{
-    rec_prod_t *p = arg;
-    int16_t pcm[64];
-    for (uint32_t b = 0; b < p->blocks; b++) {
-        rec_block(pcm, b, p->frames, 1);
-        while (!aud_rec_push(p->r, pcm)) {
-            if (!p->wait) {
-                aud_rec_gap(p->r);
-                goto next;
-            }
-        }
-    next:;
-    }
-    aud_rec_close(p->r);
-    return NULL;
-}
-
-TEST(test_rec_two_threads)
-{
-    enum { FR = 32, SLOTS = 8, BLOCKS = 20000 };
-    for (int wait = 0; wait <= 1; wait++) {
-        aud_rec_t r;
-        void *mem = malloc(aud_rec_mem_size(SLOTS, FR, 1));
-        aud_rec_init(&r, mem, SLOTS, FR, 1, 1);
-        rec_prod_t p = { &r, BLOCKS, FR, wait != 0 };
-        pthread_t t;
-        pthread_create(&t, NULL, rec_producer, &p);
-        uint8_t chunk[300];
-        size_t total = 0, bytes_ok = 0;
-        uint32_t next_block = 0;          // blocks seen, recorded or silent
-        int16_t want[FR];
-        bool order_ok = true;
-        uint8_t blk[FR * 2];
-        size_t fill = 0;
-        while (!aud_rec_finished(&r)) {
-            size_t n = aud_rec_pull(&r, chunk, sizeof(chunk));
-            total += n;
-            for (size_t i = 0; i < n; i++) {
-                blk[fill++] = chunk[i];
-                if (fill == sizeof(blk)) {
-                    fill = 0;
-                    // A whole block: silence (a lost one) or the next recorded block, never an old one.
-                    int16_t got[FR];
-                    memcpy(got, blk, sizeof(blk));
-                    bool silent = true;
-                    for (int k = 0; k < FR; k++) {
-                        silent = silent && got[k] == 0;
-                    }
-                    if (!silent) {
-                        // The block number from the first sample: b * 7 (mod 65536).
-                        bool found = false;
-                        for (uint32_t b = next_block; b < BLOCKS && b < next_block + 70000 && !found; b++) {
-                            rec_block(want, b, FR, 1);
-                            if (!memcmp(want, got, sizeof(want))) {
-                                found = true;
-                                next_block = b;
-                            }
-                            if (b - next_block > 4000) {
-                                break;
-                            }
-                        }
-                        order_ok = order_ok && found;
-                        bytes_ok += sizeof(blk);
-                    }
-                    next_block++;
-                }
-            }
-        }
-        pthread_join(t, NULL);
-        CHECK(order_ok, "wait %d: blocks arrive in order", wait);
-        CHECK(total == (size_t)BLOCKS * FR * 2, "wait %d: the file is as long as the music: %zu of %zu", wait, total,
-              (size_t)BLOCKS * FR * 2);
-        if (wait) {
-            CHECK(aud_rec_lost_blocks(&r) == 0 && bytes_ok == total, "waiting for room loses nothing");
-        }
-        free(mem);
-    }
+    // 32 kHz stereo: 128 000 bytes a second.
+    CHECK(aud_clip_bytes_per_s(32000, 2) == 128000 && aud_clip_bytes_per_s(32000, 1) == 64000, "bytes a second");
+    CHECK(aud_clip_ms_for_room(4660000, 32000, 2, 5000, 0) == 35000, "4.66 MB is 36.4 s: 35 s in steps of 5");
+    CHECK(aud_clip_ms_for_room(4660000, 32000, 1, 5000, 0) == 70000, "mono doubles it (72.8 s: 70)");
+    CHECK(aud_clip_ms_for_room(639999, 32000, 2, 5000, 0) == 0 && aud_clip_ms_for_room(640000, 32000, 2, 5000, 0) == 5000,
+          "5 s is the shortest clip");
+    CHECK(aud_clip_ms_for_room(100000000, 32000, 2, 5000, 60000) == 60000, "capped");
+    CHECK(aud_clip_ms_for_room(100000000, 32000, 2, 5000, 62000) == 60000, "the cap is in steps too");
+    CHECK(aud_clip_bytes_for_ms(5000, 32000, 2, 256) == 5000 * 32 * 4, "5 s is 625 blocks exactly at 32 kHz");
+    size_t b = aud_clip_bytes_for_ms(5000, 44100, 2, 256);
+    CHECK(b % (256 * 4) == 0 && b >= 5 * 44100 * 4 && b < 5 * 44100 * 4 + 256 * 4, "whole blocks, never short (%zu)", b);
 }
 
 TEST(test_rec_card_limit)
@@ -1720,10 +1586,9 @@ int main(int argc, char **argv)
     RUN(test_balance);
     RUN(test_split_note);
     RUN(test_rec_wav_header);
-    RUN(test_rec_ring_order_and_wrap);
-    RUN(test_rec_full_and_downmix);
-    RUN(test_rec_gaps_become_silence);
-    RUN(test_rec_two_threads);
+    RUN(test_rec_clip_order_and_full);
+    RUN(test_rec_clip_downmix_and_upmix);
+    RUN(test_rec_clip_lengths);
     RUN(test_rec_card_limit);
     golden(update);
     cpu_figure();

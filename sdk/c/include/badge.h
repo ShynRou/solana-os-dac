@@ -1909,31 +1909,34 @@ static inline int audio_stats(audio_stats_t *s)
 // audio recording (needs the "audio" and "files" permissions; docs/LUA_API.md "Recording")
 // ----------------------------------------------------------------------------
 // What the mixer renders, to a 16 bit WAV in the app's rec/ folder on the microSD card.
+// The recording is kept in RAM while it runs, as long as the free PSRAM allows when it starts
+// (audio_record_status_t.max_ms, in 5 s steps: tens of seconds in stereo, twice that in mono),
+// and written to the file when it ends: audio_record_stop() returns at once, `saving` is 1 and
+// `saved` counts up until the file is closed; a new recording can start then. A clip that fills
+// up ends the recording by itself (reason AUDIO_REC_CLIP_FULL) and is saved the same way.
 // Only the app on the screen records (not its service). audio_record_start() replaces a
 // file of the same name; opts->replace also deletes every file there starting with it.
 
-typedef enum { AUDIO_REC_PRIO_RECORDING = 0, AUDIO_REC_PRIO_PLAYBACK = 1 } audio_record_priority;
 // Why a recording ended (audio_record_status_t.reason).
 typedef enum {
-    AUDIO_REC_NONE = 0, AUDIO_REC_USER, AUDIO_REC_CARD_FULL, AUDIO_REC_IO_ERROR, AUDIO_REC_STALLED, AUDIO_REC_SIZE
+    AUDIO_REC_NONE = 0, AUDIO_REC_USER, AUDIO_REC_CARD_FULL, AUDIO_REC_IO_ERROR, AUDIO_REC_CLIP_FULL
 } audio_record_reason;
 
 typedef struct {
     int channels;                     // 1 mono, 2 stereo, 0: as the engine renders
-    audio_record_priority priority;   // when the writer can't keep up: RECORDING keeps the file whole (the sound may stutter), PLAYBACK keeps the sound smooth (the file gets silence for the lost blocks)
-    int limit_pct;                    // stop when the card is this full, 1..100; 0: 90
-    int ring_kb;                      // 0: the firmware's default
+    int limit_pct;                    // leave the card at most this full, 1..100; 0: 90
+    int max_ms;                       // at most this long (5000 or more); 0: as long as the RAM allows
     const char *replace;              // NULL: only a file called name is replaced
 } audio_record_opts;
 
 typedef struct {
     int active;                       // recording now
+    int saving;                       // ended, and the clip is being written to the file
     audio_record_reason reason;       // why the last recording ended (AUDIO_REC_NONE while active)
     int32_t channels, rate;
-    int32_t bytes, ms;                // written to the card so far, and as time
-    int32_t dropped_blocks;           // 256-frame blocks left out of the file (PLAYBACK priority)
-    int32_t stalls, stall_ms;         // times the sound waited for the card, and for how long (RECORDING priority)
-    int32_t ring_used, card_used;     // percent
+    int32_t bytes, ms;                // recorded so far, and as time
+    int32_t max_ms;                   // how long this recording can be (set when it starts)
+    int32_t clip_used, saved;         // percent: the clip filled, and the file written
 } audio_record_status_t;
 
 static inline int audio_record_start(const char *name, const audio_record_opts *o)
@@ -1945,12 +1948,11 @@ static inline int audio_record_start(const char *name, const audio_record_opts *
         if (o->channels) {
             badge__seti("channels", o->channels);
         }
-        badge__sets("priority", o->priority == AUDIO_REC_PRIO_PLAYBACK ? "playback" : "recording");
         if (o->limit_pct) {
             badge__seti("limit", o->limit_pct);
         }
-        if (o->ring_kb) {
-            badge__seti("ring_kb", o->ring_kb);
+        if (o->max_ms) {
+            badge__seti("max_ms", o->max_ms);
         }
         if (o->replace && o->replace[0]) {
             badge__sets("replace", o->replace);
@@ -1965,22 +1967,21 @@ static inline void badge__read_record_status(badge_val t, audio_record_status_t 
     char why[16] = "";
     badge_field_str(t, "reason", why, sizeof why);
     s->active = badge_field_bool(t, "active");
+    s->saving = badge_field_bool(t, "saving");
     s->reason = !strcmp(why, "user") ? AUDIO_REC_USER : !strcmp(why, "card_full") ? AUDIO_REC_CARD_FULL
-              : !strcmp(why, "io_error") ? AUDIO_REC_IO_ERROR : !strcmp(why, "stalled") ? AUDIO_REC_STALLED
-              : !strcmp(why, "size") ? AUDIO_REC_SIZE : AUDIO_REC_NONE;
+              : !strcmp(why, "io_error") ? AUDIO_REC_IO_ERROR : !strcmp(why, "clip_full") ? AUDIO_REC_CLIP_FULL
+              : AUDIO_REC_NONE;
     s->channels = badge_field_int(t, "channels", 0);
     s->rate = badge_field_int(t, "rate", 0);
     s->bytes = badge_field_int(t, "bytes", 0);
     s->ms = badge_field_int(t, "ms", 0);
-    s->dropped_blocks = badge_field_int(t, "dropped_blocks", 0);
-    s->stalls = badge_field_int(t, "stalls", 0);
-    s->stall_ms = badge_field_int(t, "stall_ms", 0);
-    s->ring_used = badge_field_int(t, "ring_used", 0);
-    s->card_used = badge_field_int(t, "card_used", 0);
+    s->max_ms = badge_field_int(t, "max_ms", 0);
+    s->clip_used = badge_field_int(t, "clip_used", 0);
+    s->saved = badge_field_int(t, "saved", 0);
 }
 
-// Ends the recording and closes the file; out (may be NULL) gets the final figures. Also after a
-// recording that ended by itself: it frees what that one still held. BADGE_ERR: there was none.
+// Ends the recording and returns at once; the file is written in the background (out->saving).
+// out (may be NULL) gets the figures. BADGE_ERR: there was none.
 static inline int audio_record_stop(audio_record_status_t *out)
 {
     badge__fn("audio.record_stop");
@@ -2003,8 +2004,8 @@ static inline int audio_record_stop(audio_record_status_t *out)
     return 0;
 }
 
-// Poll it (a few times a second) while recording: active turns 0 when the recording ended by
-// itself, and reason says why (AUDIO_REC_CARD_FULL: the card reached the limit).
+// Poll it (a few times a second) while recording and saving: active turns 0 when the recording
+// ended by itself (reason says why), saving turns 0 when the file is whole.
 static inline int audio_record_status(audio_record_status_t *out)
 {
     badge__fn("audio.record_status");

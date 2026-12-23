@@ -162,64 +162,50 @@ int64_t audio_stop(int ch, const aud_edit_opts_t *o);      // ch AUD_ALL: everyt
 // Recording: what the mixer renders, to a WAV file on the card.
 //
 // The mixer task copies each rendered block (after the master volume and
-// mute, so the file is what the headphones get) into a ring in PSRAM; a lower
-// priority writer task drains it to the file in chunks. The file is a 16 bit
-// PCM WAV at the engine's rate; its header is written first with a size of 0
-// and patched every few seconds and at the end, so a recording that a crash or
-// a pulled card cut short still plays up to the last patch. One recording at a
-// time. The DAC stays awake while it runs (silence is recorded too).
-//
-// When the writer cannot keep up (a slow card block) the ring fills, and
-// `priority` says what gives:
-//   AUDIO_REC_PRIO_RECORDING (the default): the file stays complete. The mixer
-//     waits for room, so playback stutters for as long as the card stalls;
-//     past AUDIO_REC_STALL_MS it gives up and the recording ends (STALLED).
-//   AUDIO_REC_PRIO_PLAYBACK: playback stays smooth. A block that finds no room
-//     is left out of the file, which gets silence for its time (the length and
-//     the sync with the music stay right); `dropped_blocks` counts them.
-// The recording stops by itself when the card is `limit_pct` full (90 by
-// default), when a write fails, or at the WAV's size limit; the status says
-// why.
-
-#define AUDIO_REC_PRIO_RECORDING    AUD_REC_PRIO_RECORDING
-#define AUDIO_REC_PRIO_PLAYBACK     AUD_REC_PRIO_PLAYBACK
-#define AUDIO_REC_STALL_MS          1000
+// mute, so the file is what the headphones get) into a clip in PSRAM; nothing
+// is written to the card while the music plays, so the card's stalls (it
+// shares its SPI bus with the screen) cannot touch the sound or the screen.
+// The clip is as long as the free PSRAM allows when the recording starts,
+// less the OS's reserve and a headroom for the app, in steps of 5 s
+// (`max_ms` in the status, a few tens of seconds in stereo; mono doubles it).
+// The recording ends when audio_record_stop() is called or the clip is full
+// (reason AUD_REC_STOP_CLIP_FULL); then a task saves the clip to the file in
+// small paced chunks (`saving` in the status, `saved_pct` how far), a 16 bit
+// PCM WAV at the engine's rate. One recording at a time, which includes its
+// saving. The DAC stays awake while it runs (silence is recorded too).
 
 typedef struct {
     int channels;               // in the file: 1 mono (the two channels averaged), 2 stereo; 0: as the engine renders
-    int priority;               // AUDIO_REC_PRIO_RECORDING (0, default) or AUDIO_REC_PRIO_PLAYBACK
-    int limit_pct;              // stop when the card is this full, 1..100; 0: 90
-    int ring_kb;                // 0: the configured size (256 KB); else 16..2048
+    int limit_pct;              // the clip must leave the card at most this full, 1..100; 0: 90
+    int max_ms;                 // at most this long (5000 or more, rounded down to 5 s); 0: as long as fits
 } audio_record_opts_t;
 
 typedef struct {
     bool active;                // recording now
+    bool saving;                // ended, and the clip is being written to the file
     int reason;                 // why the last recording ended, AUD_REC_STOP_* (0 while active, or before the first)
     int channels;               // of the file
     uint32_t rate;
-    uint32_t bytes;             // sample bytes written to the card so far
+    uint32_t bytes;             // sample bytes recorded so far
     uint32_t ms;                // that, as time
-    uint32_t dropped_blocks;    // blocks (256 frames) left out of the file: silence in their place (PLAYBACK priority)
-    uint32_t stalls;            // blocks the mixer had to wait for room (RECORDING priority)
-    uint32_t stall_ms;          // the time it waited, in all
-    uint32_t ring_used_pct;
-    uint32_t card_used_pct;     // at the last check (every second)
-    uint32_t ring_bytes;
+    uint32_t max_ms;            // the length the clip allows (set at the start)
+    uint32_t clip_used_pct;     // how full the clip is
+    uint32_t saved_pct;         // how much of it is in the file (100 when done)
 } audio_record_status_t;
 
-// Starts recording to path (a file path on the card; an existing file there is
-// replaced). Starts the engine if it is not running. AUD_ERR_STATE: already
-// recording; AUD_ERR_CARDFULL: the card is at the limit already; AUD_ERR_IO:
-// no card or the file can't be made; AUD_ERR_NOMEM: no room for the ring.
+// Starts recording to path (a file path on the card; an existing file there
+// is replaced). Starts the engine if it is not running. AUD_ERR_STATE: already
+// recording or still saving; AUD_ERR_CARDFULL: the card is at the limit, or
+// has no room for 5 s; AUD_ERR_IO: no card or the file can't be made;
+// AUD_ERR_NOMEM: no room for 5 s of clip in PSRAM.
 int audio_record_start(const char *path, const audio_record_opts_t *o);
-// Ends the recording and returns at once; the writer finishes the file
-// (header sizes, closed) in the background, so bytes in out may be a little
-// short and a start right after can answer AUD_ERR_STATE. Also after a
-// recording ended by itself: it frees what that one still holds.
+// Ends the recording and returns at once; the clip is saved in the background
+// (`saving`), so a start right after can answer AUD_ERR_STATE until it is.
+// Also after a recording ended by itself: it frees what that one still holds.
 // out may be NULL. AUD_ERR_STATE: there is nothing to stop.
 int audio_record_stop(audio_record_status_t *out);
-// Never starts the engine. After a recording ended by itself it frees what
-// that one held (the file is already closed).
+// Never starts the engine. Once the file is saved it frees what the recording
+// held (the figures stay).
 void audio_record_status(audio_record_status_t *out);
 
 typedef struct {
